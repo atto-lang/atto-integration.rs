@@ -20,6 +20,13 @@ base_sha=$5
 [[ "$candidate_ref" != *..* && "$candidate_ref" != */ && "$candidate_ref" != *.@* ]] || {
   echo "unsafe candidate ref" >&2; exit 2;
 }
+git check-ref-format "refs/heads/$candidate_ref" >/dev/null || {
+  echo "candidate ref is not a valid Git branch name" >&2; exit 2;
+}
+[[ "$remote" != -* ]] || { echo "remote must be a configured remote name, not an option" >&2; exit 2; }
+git -C "$repo" remote get-url "$remote" >/dev/null 2>&1 || {
+  echo "remote must already be configured in the local repository" >&2; exit 2;
+}
 valid_sha() { [[ "$1" =~ ^[0-9a-fA-F]{40}$ ]]; }
 valid_sha "$candidate_sha" || { echo "invalid candidate SHA" >&2; exit 2; }
 valid_sha "$base_sha" || { echo "invalid base SHA" >&2; exit 2; }
