@@ -254,8 +254,18 @@ fn assess(state: &str, merged: bool, draft: bool, head_sha: &str, mergeable: Opt
     if current.is_empty() { return "STALE_CHECKS_ONLY".into(); }
     if current.iter().any(|run| run.status != "completed") { return "CHECKS_IN_PROGRESS".into(); }
     if current.iter().any(|run| run.conclusion.as_deref() != Some("success")) { return "CHECKS_FAILED_OR_NEUTRAL".into(); }
-    // Workflow-run summaries do not prove that jobs and steps actually executed.
-    "CHECK_RUNS_GREEN_STEPS_UNVERIFIED".into()
+    if current.iter().any(|run| run.jobs.is_empty() || run.executed_steps == 0
+        || run.jobs.iter().any(|job| job.executed_steps == 0 && job.status == "completed")) {
+        return "NOT_EXECUTED".into();
+    }
+    if current.iter().any(|run| run.jobs.iter().any(|job| job.status != "completed")) {
+        return "CHECKS_IN_PROGRESS".into();
+    }
+    if current.iter().any(|run| run.jobs.iter().any(|job| job.conclusion.as_deref() != Some("success"))) {
+        return "CHECKS_FAILED_OR_NEUTRAL".into();
+    }
+    // Execution is established, but required-check policy and semantic gates are separate.
+    "CHECKS_EXECUTED_GREEN_POLICY_UNVERIFIED".into()
 }
 
 fn now_utc() -> String {
@@ -292,10 +302,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
 mod tests {
     use super::*;
     fn run(sha: &str, status: &str, conclusion: Option<&str>) -> WorkflowSnapshot {
-        WorkflowSnapshot {id:1,name:"CI".into(),event:"pull_request".into(),status:status.into(),conclusion:conclusion.map(str::to_owned),head_sha:sha.into(),url:"".into(),created_at:"".into(),jobs:vec![],executed_steps:0}
+        WorkflowSnapshot {id:1,name:"CI".into(),event:"pull_request".into(),status:status.into(),conclusion:conclusion.map(str::to_owned),head_sha:sha.into(),url:"".into(),created_at:"".into(),jobs:vec![JobSnapshot{id:2,name:"unit".into(),status:"completed".into(),conclusion:Some("success".into()),executed_steps:2}],executed_steps:2}
     }
     #[test] fn draft_never_becomes_eligible(){assert_eq!(assess("open",false,true,&"a".repeat(40),Some(true),&[run(&"a".repeat(40),"completed",Some("success"))]),"DRAFT");}
-    #[test] fn mergeable_is_not_enough(){assert_eq!(assess("open",false,false,&"a".repeat(40),Some(true),&[run(&"a".repeat(40),"completed",Some("success"))]),"CHECK_RUNS_GREEN_STEPS_UNVERIFIED");}
+    #[test] fn mergeable_is_not_enough(){assert_eq!(assess("open",false,false,&"a".repeat(40),Some(true),&[run(&"a".repeat(40),"completed",Some("success"))]),"CHECKS_EXECUTED_GREEN_POLICY_UNVERIFIED");}
     #[test] fn zero_runs_are_not_executed(){assert_eq!(assess("open",false,false,&"a".repeat(40),Some(true),&[]),"NOT_EXECUTED");}
     #[test] fn stale_runs_are_not_accepted(){assert_eq!(assess("open",false,false,&"b".repeat(40),Some(true),&[run(&"a".repeat(40),"completed",Some("success"))]),"STALE_CHECKS_ONLY");}
     #[test] fn failed_run_blocks(){assert_eq!(assess("open",false,false,&"a".repeat(40),Some(true),&[run(&"a".repeat(40),"completed",Some("failure"))]),"CHECKS_FAILED_OR_NEUTRAL");}
