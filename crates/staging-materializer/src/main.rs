@@ -30,7 +30,7 @@ fn batch_for(m:&Manifest,index:usize)->Result<&Batch,Box<dyn Error>>{
 }
 fn norm(s:&str)->String{let mut x=s.trim().to_owned();for p in ["https://github.com/","http://github.com/","git@github.com:","ssh://git@github.com/"]{if let Some(r)=x.strip_prefix(p){x=r.to_owned();break;}}if let Some(r)=x.strip_suffix(".git"){x=r.to_owned();}x.trim_end_matches('/').to_ascii_lowercase()}
 fn ensure_clean(repo:&Path)->Result<(),Box<dyn Error>>{if !txt(repo,["status","--porcelain","--untracked-files=all"])?.is_empty(){return Err(err("working tree is dirty"));}Ok(())}
-fn ancestor(repo:&Path,base:&str,head:&str)->Result<(),Box<dyn Error>>{let s=Command::new("git").arg("-C").arg(repo).args(["merge-base","--is-ancestor",base,head]).status()?;if !s.success(){return Err(err(format!("PR head {head} is not descended from base {base}"));}Ok(())}
+fn ancestor(repo:&Path,base:&str,head:&str)->Result<(),Box<dyn Error>>{let s=Command::new("git").arg("-C").arg(repo).args(["merge-base","--is-ancestor",base,head]).status()?;if !s.success(){return Err(err(format!("PR head {head} is not descended from base {base}")));}Ok(())}
 fn fetch_pr(repo:&Path,n:u64,digest:&str)->Result<String,Box<dyn Error>>{let r=format!("refs/atto-integration/fetched/{digest}/pr-{n}");let spec=format!("refs/pull/{n}/head:{r}");git(repo,["fetch","--no-tags","origin",spec.as_str()])?;Ok(r)}
 fn worktree(repo:&Path,base:&str,digest:&str,index:usize)->Result<PathBuf,Box<dyn Error>>{let root=env::temp_dir().join("atto-integration");fs::create_dir_all(&root)?;let p=root.join(format!("{}-{}-{index}",&digest[..16],std::process::id()));if p.exists(){return Err(err("temporary worktree path already exists"));}git(repo,["worktree","add","--detach",p.to_str().ok_or("invalid worktree path")?,base])?;Ok(p)}
 fn merge_one(w:&Path,c:&Candidate,r:&str,d:&str)->Result<String,Box<dyn Error>>{
@@ -47,10 +47,35 @@ fn materialize(repo:&Path,m:&Manifest,index:usize)->Result<Receipt,Box<dyn Error
  let origin=txt(repo,["remote","get-url","origin"])?;
  if norm(&origin)!=norm(&b.repository){return Err(err(format!("origin {} does not match {}",origin,b.repository)));}
  let head=txt(repo,["rev-parse","HEAD"])?;if head!=b.base_sha{return Err(err("checkout HEAD differs from manifest base SHA"));}
+ // Materialize cumulatively through the requested batch for this repository so later batches
+ // include earlier non-overlapping changes and dependency stacks.
+ let batches=m.body.batches.iter().filter(|x|x.repository==b.repository&&x.index<=index).collect::<Vec<_>>();
+ let mut all_candidates=Vec::new();
  let mut refs=Vec::new();
- for c in &b.candidates{let r=fetch_pr(repo,c.pull_request,&m.manifest_sha256)?;let h=txt(repo,[format!("rev-parse").as_str(),format!("{r}^{{commit}}").as_str()])?;if h!=c.head_sha{return Err(err(format!("PR #{} fetched head differs from manifest",c.pull_request)));}ancestor(repo,&b.base_sha,&h)?;refs.push(r);}
+ for batch in &batches{
+  if batch.base_sha!=b.base_sha{return Err(err("repository batches do not share one base SHA"));}
+  for c in &batch.candidates{
+   if c.repository!=b.repository||c.base_sha!=b.base_sha{return Err(err("candidate does not match repository/base"));}
+   if all_candidates.iter().any(|x:&Candidate|x.pull_request==c.pull_request){return Err(err("duplicate PR across batches"));}
+   let r=fetch_pr(repo,c.pull_request,&m.manifest_sha256)?;
+   let h=txt(repo,["rev-parse",format!("{r}^{{commit}}").as_str()])?;
+   if h!=c.head_sha{return Err(err(format!("PR #{} fetched head differs from manifest",c.pull_request)));}
+   ancestor(repo,&b.base_sha,&h)?;
+   all_candidates.push(c);
+   refs.push(r);
+  }
+ }
  let w=worktree(repo,&b.base_sha,&m.manifest_sha256,index)?;
- let result=(||->Result<(String,String,Vec<SourcePr>),Box<dyn Error>>{let mut sources=Vec::new();for(c,r)in b.candidates.iter().zip(refs.iter()){let msha=merge_one(&w,c,r,&m.manifest_sha256)?;sources.push(SourcePr{repository:c.repository.clone(),number:c.pull_request,head_sha:c.head_sha.clone(),merge_commit_sha:msha});}Ok((txt(&w,["rev-parse","HEAD"])?,txt(&w,["rev-parse","HEAD^{tree}"])?,sources))})();
+ let result=(||->Result<(String,String,Vec<SourcePr>),Box<dyn Error>>{
+  let mut sources=Vec::new();let mut cursor=0usize;
+  for batch in &batches{
+   for c in &batch.candidates{
+    let msha=merge_one(&w,c,&refs[cursor],&m.manifest_sha256)?;
+    sources.push(SourcePr{repository:c.repository.clone(),number:c.pull_request,head_sha:c.head_sha.clone(),merge_commit_sha:msha});cursor+=1;
+   }
+  }
+  Ok((txt(&w,["rev-parse","HEAD"])?,txt(&w,["rev-parse","HEAD^{tree}"])?,sources))
+ })();
  let(commit,tree,sources)=match result{Ok(x)=>x,Err(e)=>{let _=Command::new("git").arg("-C").arg(repo).args(["worktree","remove","--force",w.to_str().unwrap_or_default()]).status();return Err(e);}};
  let r=format!("refs/atto-integration/candidates/{}/batch-{index}",m.manifest_sha256);
  let zero=if b.base_sha.len()==64{"0000000000000000000000000000000000000000000000000000000000000000"}else{"0000000000000000000000000000000000000000"};
