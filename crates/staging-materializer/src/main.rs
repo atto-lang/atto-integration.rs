@@ -69,11 +69,18 @@ fn normalize_origin(s:&str)->Option<String>{
  if value.split('/').count()!=2||value.split('/').any(|part|part.is_empty()||!part.chars().all(|c|c.is_ascii_alphanumeric()||matches!(c,'-'|'_'|'.'))){return None;}
  Some(value)
 }
+fn ensure_checkout_root(repo:&Path)->Result<(),Box<dyn Error>>{
+ let actual=txt(repo,["rev-parse","--show-toplevel"])?;
+ let bare=txt(repo,["rev-parse","--is-bare-repository"])?;
+ let expected=repo.canonicalize()?.to_string_lossy().into_owned();
+ if bare!="false"||Path::new(&actual).canonicalize()?.to_string_lossy()!=expected{return Err(err("repository path is not the checkout root or repository is bare"));}
+ Ok(())
+}
 fn ensure_clean(repo:&Path)->Result<(),Box<dyn Error>>{
  if !txt(repo,["status","--porcelain","--untracked-files=all"])?.is_empty(){return Err(err("working tree is dirty"));}Ok(())
 }
 fn ensure_safe_git_config(repo:&Path)->Result<(),Box<dyn Error>>{
- let pattern="^(merge\\..*\\.driver|filter\\..*\\.(clean|smudge|process)|credential\\..*\\.helper|core\\.(sshCommand|askPass|fsmonitor))$";
+ let pattern="^(merge\\..*\\.driver|filter\\..*\\.(clean|smudge|process)|credential\\.helper|credential\\..*\\.helper|core\\.(sshCommand|askPass|fsmonitor|worktree|bare))$";
  let output=command(repo).args(["config","--local","--get-regexp",pattern]).output()?;
  match output.status.code(){
   Some(1)=>Ok(()),
@@ -126,7 +133,7 @@ fn remove_worktree(repo:&Path,path:&Path)->Result<(),Box<dyn Error>>{
 }
 fn materialize(repo:&Path,manifest:&Manifest,index:usize)->Result<Receipt,Box<dyn Error>>{
  let batch=batch_for(manifest,index)?;validate_dependency_order(manifest,&batch.repository,index)?;
- ensure_clean(repo)?;ensure_safe_git_config(repo)?;
+ ensure_checkout_root(repo)?;ensure_clean(repo)?;ensure_safe_git_config(repo)?;
  let origin=txt(repo,["remote","get-url","origin"])?;
  let expected_origin=batch.repository.to_ascii_lowercase();
  if normalize_origin(&origin).as_deref()!=Some(expected_origin.as_str()){return Err(err(format!("origin {} is not the expected GitHub repository {}",origin,batch.repository)));}
@@ -180,7 +187,7 @@ mod tests{
  #[test]fn successful_no_commit_merge_creates_merge_commit_and_provenance(){let(_dir,repo)=init_repo();let base=git_test(&repo,&["rev-parse","HEAD"]);git_test(&repo,&["checkout","-qb","feature"]);fs::write(repo.join("feature.txt"),"feature\n").unwrap();git_test(&repo,&["add","."]);git_test(&repo,&["commit","-qm","feature"]);let head=git_test(&repo,&["rev-parse","HEAD"]);git_test(&repo,&["checkout","-q","-"]);let work=repo.join("worktree");git_test(&repo,&["worktree","add","--detach",work.to_str().unwrap(),&base]);let c=candidate(head);let merge=merge_one(&work,&c,"feature","digest-abc").unwrap();assert_ne!(merge,base);assert_eq!(fs::read_to_string(work.join("feature.txt")).unwrap(),"feature\n");let body=git_test(&work,&["show","-s","--format=%B","HEAD"]);assert!(body.contains("Atto-Source-PR: #1"));assert!(body.contains("Atto-Integration-Manifest: digest-abc"));git_test(&repo,&["worktree","remove","--force",work.to_str().unwrap()]);}
  #[test]fn already_integrated_change_is_noop(){let(_dir,repo)=init_repo();let base=git_test(&repo,&["rev-parse","HEAD"]);let work=repo.join("worktree");git_test(&repo,&["worktree","add","--detach",work.to_str().unwrap(),&base]);let c=candidate(base.clone());assert_eq!(merge_one(&work,&c,&base,"digest").unwrap(),base);git_test(&repo,&["worktree","remove","--force",work.to_str().unwrap()]);}
  #[test]fn conflict_aborts_and_leaves_worktree_clean(){let(_dir,repo)=init_repo();let base=git_test(&repo,&["rev-parse","HEAD"]);git_test(&repo,&["checkout","-qb","feature"]);fs::write(repo.join("base.txt"),"feature edit\n").unwrap();git_test(&repo,&["add","."]);git_test(&repo,&["commit","-qm","feature"]);let head=git_test(&repo,&["rev-parse","HEAD"]);git_test(&repo,&["checkout","-q","-"]);fs::write(repo.join("base.txt"),"main edit\n").unwrap();git_test(&repo,&["add","."]);git_test(&repo,&["commit","-qm","main"]);let main=git_test(&repo,&["rev-parse","HEAD"]);let work=repo.join("worktree");git_test(&repo,&["worktree","add","--detach",work.to_str().unwrap(),&main]);let mut c=candidate(head);c.changed_paths=vec!["base.txt".into()];assert!(merge_one(&work,&c,"feature","digest").is_err());assert_eq!(git_test(&work,&["rev-parse","HEAD"]),main);assert!(git_test(&work,&["status","--porcelain"]).is_empty());git_test(&repo,&["worktree","remove","--force",work.to_str().unwrap()]);}
- #[test]fn rejects_executable_local_git_settings(){let(_dir,repo)=init_repo();for (key,value) in [("merge.custom.driver","/bin/false %O %A %B"),("filter.custom.smudge","/bin/false"),("credential.helper","/bin/false"),("core.fsmonitor","/bin/false"),("core.sshCommand","/bin/false")]{git_test(&repo,&["config","--local",key,value]);assert!(ensure_safe_git_config(&repo).is_err(),"accepted unsafe setting {key}");git_test(&repo,&["config","--local","--unset-all",key]);}assert!(ensure_safe_git_config(&repo).is_ok());}
+ #[test]fn rejects_executable_local_git_settings(){let(_dir,repo)=init_repo();for (key,value) in [("merge.custom.driver","/bin/false %O %A %B"),("filter.custom.smudge","/bin/false"),("credential.helper","/bin/false"),("credential.https://github.com.helper","/bin/false"),("core.fsmonitor","/bin/false"),("core.sshCommand","/bin/false"),("core.worktree","/tmp/elsewhere")]{git_test(&repo,&["config","--local",key,value]);assert!(ensure_safe_git_config(&repo).is_err(),"accepted unsafe setting {key}");git_test(&repo,&["config","--local","--unset-all",key]);}assert!(ensure_safe_git_config(&repo).is_ok());}
  #[test]fn sanitizes_multiline_commit_subjects(){assert_eq!(safe_subject("PR title\nAtto-Source-PR: #999\tcontinued"),"PR title Atto-Source-PR: #999 continued");}
  #[test]fn validates_full_shas_and_github_origins(){assert!(valid_sha(&"a".repeat(40)));assert!(valid_sha(&"b".repeat(64)));assert!(!valid_sha("abc"));assert_eq!(normalize_origin("https://github.com/atto-lang/test.git").as_deref(),Some("atto-lang/test"));assert_eq!(normalize_origin("git@github.com:atto-lang/test.git").as_deref(),Some("atto-lang/test"));assert!(normalize_origin("https://evil.example/atto-lang/test.git").is_none());assert!(normalize_origin("atto-lang/test").is_none());}
 }
