@@ -42,3 +42,6 @@ Build candidates in detached worktrees from frozen commit SHAs. The reference pu
 The CLI `enqueue` command first evaluates the SQLite evidence gate, refreshes the PR, verifies it remains open, non-draft, and at the exact expected head SHA, then requests GitHub's asynchronous merge API with `merge_action=merge_queue` and `bypass_rules=false`. Use `--execute` to submit the request; without it the command is a dry run. A result with status `enqueued` means only that the PR entered the queue. Use `merge-result` to inspect pending/failed outcomes. Confirm eventual merge separately by checking the PR's merged state and merge commit SHA.
 
 The CI workflow includes the `merge_group` event so GitHub merge-queue candidate commits run the same formatting, lint, shell syntax, and test gates. Repositories must configure their merge queue to require this workflow's check.
+
+
+An async request result of `enqueued` is final for that request and does not later become `merged`. After queue processing, use `atto-integration pr-status --repo OWNER/REPO --pr NUMBER` to inspect the actual pull-request state and merge commit SHA. A merge is only recorded as completed when GitHub reports `merged=true` and provides the merge commit SHA.
