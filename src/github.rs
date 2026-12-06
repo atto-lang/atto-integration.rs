@@ -179,14 +179,20 @@ impl GitHubClient {
     /// Merge only the exact candidate PR head SHA supplied by the caller.
     /// The caller must have independently evaluated the evidence gate first.
     pub fn merge_promotion_pull_request(
-        &self, repository: &str, pr_number: u64, expected_head_sha: &str
+        &self, repository: &str, pr_number: u64, expected_head_sha: &str, expected_base: &str
     ) -> Result<Value, String> {
         validate_repository(repository)?;
         validate_sha(expected_head_sha)?;
         let pr = self.request_json(Method::GET, &format!("/repos/{repository}/pulls/{pr_number}"), None)?;
         let actual_head = pr.pointer("/head/sha").and_then(Value::as_str).unwrap_or("");
         let state = pr.get("state").and_then(Value::as_str).unwrap_or("");
+        let actual_base = pr.pointer("/base/ref").and_then(Value::as_str).unwrap_or("");
+        let draft = pr.get("draft").and_then(Value::as_bool).unwrap_or(true);
         if state != "open" { return Err(format!("promotion PR is not open (state={state})")); }
+        if draft { return Err("promotion PR is still a draft".into()); }
+        if actual_base != expected_base {
+            return Err(format!("promotion PR targets {actual_base}, expected {expected_base}"));
+        }
         if actual_head != expected_head_sha {
             return Err(format!("candidate head moved: expected {expected_head_sha}, found {actual_head}"));
         }
