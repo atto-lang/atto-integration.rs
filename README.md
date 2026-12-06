@@ -60,6 +60,8 @@ atto-integration enqueue --repo atto-lang/atto-source.rs --pr 123 --sha <candida
 atto-integration enqueue --repo atto-lang/atto-source.rs --pr 123 --sha <candidate-sha> --checks 'CI/Rust checks' --execute
 # Query the asynchronous enqueue request using the returned request UUID.
 atto-integration merge-result --repo atto-lang/atto-source.rs --pr 123 --request-id <uuid>
+# The async result "enqueued" is final; query the PR for eventual merge status.
+atto-integration pr-status --repo atto-lang/atto-source.rs --pr 123
 # Direct merge is a separate, guarded fallback where no merge queue is configured.
 ```
 
