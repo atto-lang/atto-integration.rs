@@ -45,11 +45,13 @@ struct PullSnapshot {
     body: String,
     labels: Vec<String>,
     changed_paths: Vec<String>,
-    explicit_dependencies: Vec<u64>,
+    explicit_dependencies: Vec<DependencyIdentity>,
     approved_reviewers: Vec<String>,
     workflow_runs: Vec<WorkflowSnapshot>,
     assessment: String,
 }
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+struct DependencyIdentity { repository: String, pull_request: u64 }
 #[derive(Debug, Serialize)]
 struct WorkflowSnapshot {
     id: u64,
@@ -181,7 +183,7 @@ impl Github {
                 .filter_map(|(user, value)| value.split_once('|').filter(|(_,state)| *state == "APPROVED").map(|_| user))
                 .collect::<Vec<_>>();
             let body = raw["body"].as_str().unwrap_or_default().to_owned();
-            let explicit_dependencies = parse_explicit_dependencies(&body);
+            let explicit_dependencies = parse_explicit_dependencies(&body, encoded);
             let draft = raw["draft"].as_bool().unwrap_or(true);
             let state = raw["state"].as_str().unwrap_or("unknown").to_owned();
             let merged = raw["merged"].as_bool().unwrap_or(false);
@@ -214,7 +216,7 @@ impl Github {
     }
 }
 
-fn parse_explicit_dependencies(body: &str) -> Vec<u64> {
+fn parse_explicit_dependencies(body: &str, current_repository: &str) -> Vec<DependencyIdentity> {
     let mut found = std::collections::BTreeSet::new();
     const PHRASES: [&str; 5] = ["stacked on ", "depends on ", "depends upon ", "requires pr ", "parent pr "];
     for line in body.lines() {
@@ -223,9 +225,17 @@ fn parse_explicit_dependencies(body: &str) -> Vec<u64> {
             if let Some(mut tail) = lower.strip_prefix(phrase) {
                 tail = tail.trim_start();
                 if let Some(rest) = tail.strip_prefix("pr ") { tail = rest.trim_start(); }
-                if let Some(digits) = tail.strip_prefix('#') {
-                    let number_text: String = digits.chars().take_while(|c| c.is_ascii_digit()).collect();
-                    if let Ok(number) = number_text.parse::<u64>() { found.insert(number); }
+                let token = tail.split_whitespace().next().unwrap_or_default();
+                let (repository, number_text) = if let Some((repo, number)) = token.rsplit_once('#') {
+                    (repo.to_owned(), number)
+                } else if let Some(number) = token.strip_prefix('#') {
+                    (current_repository.to_owned(), number)
+                } else { break; };
+                if repository.split('/').count() == 2 && repository.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '/')) {
+                    let digits: String = number_text.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+                    if let Ok(pull_request) = digits.parse::<u64>() {
+                        found.insert(DependencyIdentity { repository, pull_request });
+                    }
                 }
                 break;
             }
@@ -282,7 +292,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
 mod tests {
     use super::*;
     fn run(sha: &str, status: &str, conclusion: Option<&str>) -> WorkflowSnapshot {
-        WorkflowSnapshot {id:1,name:"CI".into(),event:"pull_request".into(),status:status.into(),conclusion:conclusion.map(str::to_owned),head_sha:sha.into(),url:"".into(),created_at:"".into()}
+        WorkflowSnapshot {id:1,name:"CI".into(),event:"pull_request".into(),status:status.into(),conclusion:conclusion.map(str::to_owned),head_sha:sha.into(),url:"".into(),created_at:"".into(),jobs:vec![],executed_steps:0}
     }
     #[test] fn draft_never_becomes_eligible(){assert_eq!(assess("open",false,true,&"a".repeat(40),Some(true),&[run(&"a".repeat(40),"completed",Some("success"))]),"DRAFT");}
     #[test] fn mergeable_is_not_enough(){assert_eq!(assess("open",false,false,&"a".repeat(40),Some(true),&[run(&"a".repeat(40),"completed",Some("success"))]),"CHECK_RUNS_GREEN_STEPS_UNVERIFIED");}
@@ -290,5 +300,5 @@ mod tests {
     #[test] fn stale_runs_are_not_accepted(){assert_eq!(assess("open",false,false,&"b".repeat(40),Some(true),&[run(&"a".repeat(40),"completed",Some("success"))]),"STALE_CHECKS_ONLY");}
     #[test] fn failed_run_blocks(){assert_eq!(assess("open",false,false,&"a".repeat(40),Some(true),&[run(&"a".repeat(40),"completed",Some("failure"))]),"CHECKS_FAILED_OR_NEUTRAL");}
     #[test] fn dependency_extraction_requires_explicit_language(){assert_eq!(parse_explicit_dependencies("Stacked on #12\nSee issue #99\nDepends on #14\nParent PR #21"),vec![12,14,21]);}
-    #[test] fn ignores_cross_repository_dependency_urls(){assert!(parse_explicit_dependencies("Stacked on https://github.com/atto-lang/other/pull/90").is_empty());}
+    #[test] fn ignores_cross_repository_dependency_urls(){assert!(parse_explicit_dependencies("Stacked on https://github.com/atto-lang/other/pull/90", "atto-lang/atto-source.rs").is_empty());}
 }
