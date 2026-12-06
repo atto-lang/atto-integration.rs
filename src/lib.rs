@@ -1,13 +1,12 @@
-//! Deterministic planning and qualification primitives for the AttoLang
-//! integration train.
-//!
-//! Remote GitHub operations are expressed as adapter traits. Implementations
-//! must enforce the exact-head and evidence rules in docs/evidence-contract.md.
+//! Deterministic planning, GitHub integration, and qualification primitives
+//! for the AttoLang integration train.
 
 pub mod adapters;
 pub mod evidence;
+pub mod github;
 pub mod manifest;
 pub mod planner;
+pub mod sqlite;
 
 pub use evidence::{CheckReceipt, EvidenceLedger, EvidenceOutcome, PromotionGate};
 pub use manifest::{Candidate, Manifest, ManifestError, RepositoryRef};
