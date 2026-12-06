@@ -80,7 +80,7 @@ fn ensure_clean(repo:&Path)->Result<(),Box<dyn Error>>{
  if !txt(repo,["status","--porcelain","--untracked-files=all"])?.is_empty(){return Err(err("working tree is dirty"));}Ok(())
 }
 fn ensure_safe_git_config(repo:&Path)->Result<(),Box<dyn Error>>{
- let pattern="^(merge\\..*\\.driver|filter\\..*\\.(clean|smudge|process)|credential\\.helper|credential\\..*\\.helper|core\\.(sshCommand|askPass|fsmonitor|worktree|bare))$";
+ let pattern="^(merge\\..*\\.driver|filter\\..*\\.(clean|smudge|process)|credential\\.helper|credential\\..*\\.helper|core\\.(sshCommand|askPass|fsmonitor|worktree))$";
  let output=command(repo).args(["config","--local","--get-regexp",pattern]).output()?;
  match output.status.code(){
   Some(1)=>Ok(()),
