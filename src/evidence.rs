@@ -212,4 +212,21 @@ mod tests {
         };
         assert!(!gate.evaluate().unwrap().promotable);
     }
+
+    #[test]
+    fn latest_receipt_for_same_sha_supersedes_earlier_attempt() {
+        let sha = "d".repeat(40);
+        let mut failed = receipt(EvidenceOutcome::Fail, &sha, 2);
+        failed.run_id = "first-attempt".into();
+        let mut passed = receipt(EvidenceOutcome::Pass, &sha, 3);
+        passed.run_id = "second-attempt".into();
+        let gate = PromotionGate {
+            repository: "atto-lang/atto-source.rs".into(),
+            candidate_sha: sha,
+            expected_checks: vec!["rust-tests".into()],
+            receipts: vec![failed, passed],
+            allow_waivers: false,
+        };
+        assert!(gate.evaluate().unwrap().promotable);
+    }
 }
