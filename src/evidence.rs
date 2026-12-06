@@ -1,3 +1,4 @@
+use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, fs::{self, OpenOptions}, io::{BufRead, BufReader, Write}, path::Path};
 
@@ -26,14 +27,26 @@ pub struct CheckReceipt {
 
 impl CheckReceipt {
     pub fn validate(&self) -> Result<(), String> {
-        if self.repository.trim().is_empty() || self.check_name.trim().is_empty() || self.run_id.trim().is_empty() {
-            return Err("repository, check_name, and run_id must be non-empty".into());
+        let repo_parts: Vec<_> = self.repository.split('/').collect();
+        let safe_repo_part = |part: &str| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+        };
+        if repo_parts.len() != 2 || !safe_repo_part(repo_parts[0]) || !safe_repo_part(repo_parts[1]) {
+            return Err("repository must be a safe owner/name identifier".into());
+        }
+        if self.check_name.trim().is_empty() || self.run_id.trim().is_empty()
+            || self.run_id.chars().any(char::is_whitespace)
+        {
+            return Err("check_name and run_id must be non-empty; run_id cannot contain whitespace".into());
         }
         if !is_sha(&self.candidate_sha) {
             return Err("candidate_sha must be a 40-character hexadecimal SHA".into());
         }
-        if self.recorded_at.trim().is_empty() {
-            return Err("recorded_at must be non-empty".into());
+        if DateTime::parse_from_rfc3339(&self.recorded_at).is_err() {
+            return Err("recorded_at must be a valid RFC3339 timestamp".into());
         }
         if self.executed_steps == 0 && self.outcome == EvidenceOutcome::Pass {
             return Err("zero executed steps cannot be recorded as PASS".into());
@@ -177,6 +190,17 @@ mod tests {
             allow_waivers: false,
         };
         assert!(gate.evaluate().is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_repository_and_timestamp() {
+        let mut invalid_repo = receipt(EvidenceOutcome::Pass, &"a".repeat(40), 1);
+        invalid_repo.repository = "owner/../repo".into();
+        assert!(invalid_repo.validate().is_err());
+
+        let mut invalid_time = receipt(EvidenceOutcome::Pass, &"a".repeat(40), 1);
+        invalid_time.recorded_at = "yesterday".into();
+        assert!(invalid_time.validate().is_err());
     }
 
     #[test]

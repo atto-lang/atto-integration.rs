@@ -2,7 +2,7 @@
 
 use crate::evidence::{CheckReceipt, EvidenceOutcome, PromotionGate};
 use rusqlite::{params, Connection};
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 pub struct SqliteLedger {
     connection: Connection,
@@ -11,6 +11,8 @@ pub struct SqliteLedger {
 impl SqliteLedger {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
         let connection = Connection::open(path).map_err(|e| format!("open SQLite ledger: {e}"))?;
+        connection.busy_timeout(Duration::from_secs(5))
+            .map_err(|e| format!("configure SQLite busy timeout: {e}"))?;
         connection.execute_batch(
             "PRAGMA journal_mode=WAL;
              PRAGMA synchronous=FULL;
@@ -91,6 +93,23 @@ impl SqliteLedger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn append_many_rolls_back_entire_batch_on_invalid_receipt() {
+        let mut db = SqliteLedger::open(":memory:").unwrap();
+        let sha = "b".repeat(40);
+        let valid = CheckReceipt {
+            repository: "atto-lang/atto-source.rs".into(), candidate_sha: sha.clone(),
+            check_name: "unit".into(), run_id: "43".into(), outcome: EvidenceOutcome::Pass,
+            executed_steps: 1, recorded_at: "2026-12-06T00:00:00Z".into(), artifact_urls: vec![]
+        };
+        let mut invalid = valid.clone();
+        invalid.run_id = "44".into();
+        invalid.executed_steps = 0;
+        assert!(db.append_many(&[valid, invalid]).is_err());
+        assert!(db.receipts_for("atto-lang/atto-source.rs", &sha).unwrap().is_empty());
+    }
+
     #[test]
     fn sqlite_round_trip_and_gate() {
         let mut db = SqliteLedger::open(":memory:").unwrap();

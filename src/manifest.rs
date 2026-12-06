@@ -34,6 +34,7 @@ pub struct RepositoryRef {
 pub enum ManifestError {
     UnsupportedSchema(u32),
     EmptyBatchId,
+    InvalidBatchId(String),
     EmptyCandidateId,
     InvalidCandidateId(String),
     InvalidBranch(String),
@@ -53,6 +54,7 @@ impl std::fmt::Display for ManifestError {
         match self {
             Self::UnsupportedSchema(v) => write!(f, "unsupported schema_version {v}; expected 1"),
             Self::EmptyBatchId => write!(f, "batch_id must not be empty"),
+            Self::InvalidBatchId(id) => write!(f, "batch_id must be a safe slug: {id}"),
             Self::EmptyCandidateId => write!(f, "candidate id must not be empty"),
             Self::InvalidCandidateId(id) => write!(f, "candidate id must be a safe slug: {id}"),
             Self::InvalidBranch(branch) => write!(f, "invalid target branch name: {branch}"),
@@ -80,7 +82,7 @@ impl Manifest {
             return Err(ManifestError::EmptyBatchId);
         }
         if !safe_slug(&self.batch_id) {
-            return Err(ManifestError::InvalidCandidateId(self.batch_id.clone()));
+            return Err(ManifestError::InvalidBatchId(self.batch_id.clone()));
         }
 
         let mut ids = HashSet::new();
