@@ -220,12 +220,12 @@ fn parse_explicit_dependencies(body: &str, current_repository: &str) -> Vec<Depe
     let mut found = std::collections::BTreeSet::new();
     const PHRASES: [&str; 5] = ["stacked on ", "depends on ", "depends upon ", "requires pr ", "parent pr "];
     for line in body.lines() {
-        let lower = line.trim().to_ascii_lowercase();
+        let lower = line.trim().trim_start_matches(|ch: char| matches!(ch, '*' | '#' | '>' | ' ')).to_ascii_lowercase();
         for phrase in PHRASES {
             if let Some(mut tail) = lower.strip_prefix(phrase) {
                 tail = tail.trim_start();
                 if let Some(rest) = tail.strip_prefix("pr ") { tail = rest.trim_start(); }
-                let token = tail.split_whitespace().next().unwrap_or_default();
+                let token = tail.split_whitespace().next().unwrap_or_default().trim_start_matches('[').trim_start_matches('(');
                 let (repository, number_text) = if let Some((repo, number)) = token.rsplit_once('#') {
                     (repo.to_owned(), number)
                 } else if let Some(number) = token.strip_prefix('#') {
@@ -310,5 +310,6 @@ mod tests {
     #[test] fn stale_runs_are_not_accepted(){assert_eq!(assess("open",false,false,&"b".repeat(40),Some(true),&[run(&"a".repeat(40),"completed",Some("success"))]),"STALE_CHECKS_ONLY");}
     #[test] fn failed_run_blocks(){assert_eq!(assess("open",false,false,&"a".repeat(40),Some(true),&[run(&"a".repeat(40),"completed",Some("failure"))]),"CHECKS_FAILED_OR_NEUTRAL");}
     #[test] fn dependency_extraction_requires_explicit_language(){assert_eq!(parse_explicit_dependencies("Stacked on #12\nSee issue #99\nDepends on #14\nParent PR #21","atto-lang/atto-source.rs"),vec![DependencyIdentity{repository:"atto-lang/atto-source.rs".into(),pull_request:12},DependencyIdentity{repository:"atto-lang/atto-source.rs".into(),pull_request:14},DependencyIdentity{repository:"atto-lang/atto-source.rs".into(),pull_request:21}]);}
+    #[test] fn parses_markdown_stacked_reference(){assert_eq!(parse_explicit_dependencies("**Stacked on [atto-lang/atto-source.llvm#1875](https://github.com/atto-lang/atto-source.llvm/pull/1875)**","atto-lang/atto-source.rs"),vec![DependencyIdentity{repository:"atto-lang/atto-source.llvm".into(),pull_request:1875}]);}
     #[test] fn ignores_cross_repository_dependency_urls(){assert!(parse_explicit_dependencies("Stacked on https://github.com/atto-lang/other/pull/90", "atto-lang/atto-source.rs").is_empty());}
 }
