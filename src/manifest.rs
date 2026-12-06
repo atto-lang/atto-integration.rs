@@ -125,7 +125,7 @@ impl Manifest {
                 if !unique_dependencies.insert(dependency) {
                     return Err(ManifestError::DuplicateDependency {
                         candidate: candidate.id.clone(),
-                        dependency: dependency.clone(),
+                        dependency: dependency.to_string(),
                     });
                 }
                 if dependency == &candidate.id {

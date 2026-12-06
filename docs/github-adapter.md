@@ -48,3 +48,6 @@ An async request result of `enqueued` is final for that request and does not lat
 
 
 The adapter uses GitHub REST API version `2026-03-10`, matching the currently documented asynchronous merge endpoint contract. The merge result endpoint is retained for 24 hours after its most recent update; the PR status command is the durable way to verify eventual merge state.
+
+
+The evidence collector only relies on fields present in the GitHub REST step response: `status` and `conclusion`. A job is recorded as `PASS` only if the job conclusion is `success` and every returned step is `completed` with `conclusion=success`. Skipped, incomplete, neutral, or missing step data blocks qualification. GitHub's REST step schema does not expose the workflow-expression `outcome` property; the collector does not invent or infer that field.
