@@ -99,7 +99,13 @@ impl GitHubClient {
             let number = pr.get("number").and_then(Value::as_u64).ok_or("PR missing number")?;
             let base = pr.get("base").ok_or("PR missing base")?;
             let head = pr.get("head").ok_or("PR missing head")?;
-            let reviews = self.paged_get(&format!("/repos/{repository}/pulls/{number}/reviews"))?;
+            let mut reviews = self.paged_get(&format!("/repos/{repository}/pulls/{number}/reviews"))?;
+            // Do not rely on API response ordering when reducing each reviewer's
+            // latest state. Dismissals and superseding reviews must be handled.
+            reviews.sort_by(|a, b| {
+                a.get("submitted_at").and_then(Value::as_str).unwrap_or("")
+                    .cmp(b.get("submitted_at").and_then(Value::as_str).unwrap_or(""))
+            });
             let mut latest_by_reviewer: HashMap<String, String> = HashMap::new();
             for review in reviews {
                 let reviewer = review.pointer("/user/login").and_then(Value::as_str).unwrap_or("").to_string();
@@ -373,6 +379,15 @@ mod tests {
     #[test]
     fn parses_owner_repo() {
         assert!(validate_repository("atto-lang/atto-source.rs").is_ok());
+        assert!(validate_repository("owner/../repo").is_err());
+        assert!(validate_repository("owner/repo?state=all").is_err());
+    }
+    #[test]
+    fn validates_branches_and_request_ids() {
+        assert!(validate_branch_name("release/2026.12").is_ok());
+        assert!(validate_branch_name("main?format=raw").is_err());
+        assert!(validate_request_id("630b9d5e-3f2a-4f7e-8b0c-2d5f9a8c1e42").is_ok());
+        assert!(validate_request_id("../../pulls").is_err());
     }
     #[test]
     fn accepts_only_safe_candidate_refs() {
