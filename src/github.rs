@@ -120,7 +120,8 @@ impl GitHubClient {
                     latest_by_reviewer.insert(reviewer, state);
                 }
             }
-            let approved = latest_by_reviewer.values().any(|state| state == "APPROVED")\n                && !latest_by_reviewer.values().any(|state| state == "CHANGES_REQUESTED");
+            let approved = latest_by_reviewer.values().any(|state| state == "APPROVED")
+                && !latest_by_reviewer.values().any(|state| state == "CHANGES_REQUESTED");
             snapshots.push(PullRequestSnapshot {
                 repository: repository.to_string(),
                 number,
@@ -172,9 +173,20 @@ impl GitHubClient {
                     step.get("status").and_then(Value::as_str) == Some("completed")
                         && step.get("conclusion").and_then(Value::as_str) != Some("skipped")
                 }).count() as u32;
-                // A running job is omitted; a final job with skipped/missing
-                // steps cannot establish that all of its checks actually ran.
-                let Some(outcome) = classify_job_evidence(conclusion, executed, total_steps) else { continue; };
+                let all_steps_success = !steps.is_empty() && steps.iter().all(|step| {
+                    step.get("status").and_then(Value::as_str) == Some("completed")
+                        && step.get("conclusion").and_then(Value::as_str) == Some("success")
+                        && step.get("outcome").and_then(Value::as_str) == Some("success")
+                });
+                let has_failed_step = steps.iter().any(|step| {
+                    step.get("outcome").and_then(Value::as_str) == Some("failure")
+                        || step.get("conclusion").and_then(Value::as_str) == Some("failure")
+                });
+                // A running job is omitted; skipped, missing, neutral, or
+                // continue-on-error steps cannot be promoted as successful.
+                let Some(outcome) = classify_job_evidence(
+                    conclusion, executed, total_steps, all_steps_success, has_failed_step
+                ) else { continue; };
                 receipts.push(receipt(repository, candidate_sha, &check_name, &run_id, outcome, executed));
             }
         }
@@ -350,14 +362,20 @@ fn receipt(repository: &str, sha: &str, check: &str, run_id: &str, outcome: Evid
     }
 }
 
-fn classify_job_evidence(conclusion: Option<&str>, executed_steps: u32, total_steps: u32) -> Option<EvidenceOutcome> {
+fn classify_job_evidence(
+    conclusion: Option<&str>,
+    executed_steps: u32,
+    total_steps: u32,
+    all_steps_success: bool,
+    has_failed_step: bool,
+) -> Option<EvidenceOutcome> {
     let conclusion = conclusion?;
-    if executed_steps == 0 || executed_steps != total_steps {
-        Some(EvidenceOutcome::NotExecuted)
-    } else if conclusion == "success" {
-        Some(EvidenceOutcome::Pass)
-    } else {
+    if has_failed_step || conclusion != "success" {
         Some(EvidenceOutcome::Fail)
+    } else if executed_steps == 0 || executed_steps != total_steps || !all_steps_success {
+        Some(EvidenceOutcome::NotExecuted)
+    } else {
+        Some(EvidenceOutcome::Pass)
     }
 }
 
@@ -466,10 +484,11 @@ mod tests {
     }
     #[test]
     fn in_progress_jobs_are_not_receipts() {
-        assert_eq!(classify_job_evidence(None, 0, 0), None);
-        assert_eq!(classify_job_evidence(Some("success"), 0, 0), Some(EvidenceOutcome::NotExecuted));
-        assert_eq!(classify_job_evidence(Some("success"), 1, 2), Some(EvidenceOutcome::NotExecuted));
-        assert_eq!(classify_job_evidence(Some("success"), 2, 2), Some(EvidenceOutcome::Pass));
-        assert_eq!(classify_job_evidence(Some("cancelled"), 1, 1), Some(EvidenceOutcome::Fail));
+        assert_eq!(classify_job_evidence(None, 0, 0, false, false), None);
+        assert_eq!(classify_job_evidence(Some("success"), 0, 0, false, false), Some(EvidenceOutcome::NotExecuted));
+        assert_eq!(classify_job_evidence(Some("success"), 1, 2, false, false), Some(EvidenceOutcome::NotExecuted));
+        assert_eq!(classify_job_evidence(Some("success"), 2, 2, true, false), Some(EvidenceOutcome::Pass));
+        assert_eq!(classify_job_evidence(Some("success"), 2, 2, false, true), Some(EvidenceOutcome::Fail));
+        assert_eq!(classify_job_evidence(Some("cancelled"), 1, 1, false, false), Some(EvidenceOutcome::Fail));
     }
 }

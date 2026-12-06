@@ -54,7 +54,7 @@ scripts/build-candidate.sh ../atto-source.rs <base-sha> <pr-head-sha>
 # Publish a locally built candidate commit as a new immutable branch (never force-pushes).
 scripts/publish-candidate-ref.sh ../atto-source.rs origin integration/candidate-123 <candidate-sha> <base-sha>
 # Open a promotion PR from that ref, after independent candidate qualification.
-atto-integration open-promotion --repo atto-lang/atto-source.rs --candidate-ref integration/candidate-123 --base main --title 'Promote qualified candidate' --body-file promotion.md
+atto-integration open-promotion --repo atto-lang/atto-source.rs --candidate-ref integration/candidate-123 --sha <candidate-sha> --base main --checks 'CI/Rust checks' --title 'Promote qualified candidate' --body-file promotion.md
 # Dry run, then explicitly enqueue the exact tested head into GitHub's merge queue.
 atto-integration enqueue --repo atto-lang/atto-source.rs --pr 123 --sha <candidate-sha> --checks 'CI/Rust checks'
 atto-integration enqueue --repo atto-lang/atto-source.rs --pr 123 --sha <candidate-sha> --checks 'CI/Rust checks' --execute
