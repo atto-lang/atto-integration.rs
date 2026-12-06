@@ -41,7 +41,22 @@ cargo run -- plan examples/candidate.json --batch-size 5
 cargo test --all-targets
 ```
 
-The initial executable focuses on deterministic manifest validation and planning. GitHub queue orchestration, remote ref creation, check collection, and promotion are deliberately separate adapters: they must enforce the evidence contract rather than silently turning an unavailable CI service into a successful result.
+The CLI also supports read-only GitHub PR discovery, exact-SHA Actions job/step evidence collection, SQLite persistence, promotion-gate evaluation, and explicit promotion PR operations. Remote writes are separate commands; merging requires the evidence gate and an additional `--execute` flag.
+
+Set `GITHUB_TOKEN` (or `GH_TOKEN`) with least-privilege repository access:
+
+```sh
+atto-integration github-discover --repos atto-lang/atto-source.rs,atto-lang/atto-source.java --out queue.json
+atto-integration github-evidence --repo atto-lang/atto-source.rs --sha <candidate-sha>
+atto-integration gate --repo atto-lang/atto-source.rs --sha <candidate-sha> --checks 'CI/Rust checks'
+atto-integration open-promotion --repo atto-lang/atto-source.rs --candidate-ref integration/candidate-123 --base main --title 'Promote qualified candidate' --body-file promotion.md
+# Dry run first. The evidence gate is evaluated before any merge request.
+atto-integration promote --repo atto-lang/atto-source.rs --pr 123 --sha <candidate-sha> --checks 'CI/Rust checks'
+# Mutating merge requires explicit opt-in:
+atto-integration promote --repo atto-lang/atto-source.rs --pr 123 --sha <candidate-sha> --checks 'CI/Rust checks' --execute
+```
+
+The evidence database defaults to `.atto-integration/evidence.sqlite`. A missing workflow run or in-progress job leaves the required gate unsatisfied. A planned batch and a locally built candidate are not promotion authorization; native protected-branch checks and review remain required.
 
 ## Supported backend family
 
