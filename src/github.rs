@@ -387,7 +387,7 @@ fn valid_candidate_ref(candidate_ref: &str) -> bool {
         && !candidate_ref.ends_with('/')
         && !candidate_ref.ends_with('.')
         && !candidate_ref.ends_with(".lock")
-        && !candidate_ref.split('/').any(|part| part.is_empty() || part.starts_with('.') || part.ends_with('.'))
+        && !candidate_ref.split('/').any(|part| part.is_empty() || part.starts_with('.') || part.ends_with('.') || part.ends_with(".lock"))
         && candidate_ref.matches('/').count() == 1
 }
 
