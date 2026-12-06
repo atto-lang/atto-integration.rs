@@ -113,7 +113,11 @@ fn merge_one(worktree:&Path,candidate:&Candidate,reference:&str,digest:&str)->Re
  }
  // A successful --no-commit merge leaves HEAD unchanged. MERGE_HEAD distinguishes it from a no-op.
  let merge_head=command(worktree).args(["rev-parse","--quiet","--verify","MERGE_HEAD"]).output()?;
- if !merge_head.status.success(){return Ok(before);}
+ match merge_head.status.code(){
+  Some(0)=>{},
+  Some(1)=>return Ok(before),
+  _=>{abort_merge(worktree);return Err(err(format!("unable to inspect Git merge state: {}",String::from_utf8_lossy(&merge_head.stderr).trim())));}
+ }
  git(worktree,["-c","user.name=Atto Integration Train","-c","user.email=atto-integration@users.noreply.github.com","-c","commit.gpgSign=false","commit","--no-edit","-m",message.as_str()])?;
  txt(worktree,["rev-parse","HEAD"])
 }
@@ -151,7 +155,10 @@ fn materialize(repo:&Path,manifest:&Manifest,index:usize)->Result<Receipt,Box<dy
  let(commit,tree,sources)=match result{Ok(v)=>v,Err(e)=>{let _=remove_worktree(repo,&worktree);return Err(e);}};
  let candidate_ref=format!("refs/atto-integration/candidates/{}/batch-{index}",manifest.manifest_sha256);
  let zero=if batch.base_sha.len()==64{"0000000000000000000000000000000000000000000000000000000000000000"}else{"0000000000000000000000000000000000000000"};
- let update=command(repo).args(["update-ref",candidate_ref.as_str(),commit.as_str(),zero]).output()?;
+ let update=match command(repo).args(["update-ref",candidate_ref.as_str(),commit.as_str(),zero]).output(){
+  Ok(output)=>output,
+  Err(error)=>{let _=remove_worktree(repo,&worktree);return Err(Box::new(error));}
+ };
  if !update.status.success(){let _=remove_worktree(repo,&worktree);return Err(err(format!("candidate ref creation failed (expected absent): {}",String::from_utf8_lossy(&update.stderr).trim())));}
  remove_worktree(repo,&worktree)?;
  Ok(Receipt{schema_version:1,manifest_sha256:manifest.manifest_sha256.clone(),repository:batch.repository.clone(),batch_index:index,base_sha:batch.base_sha.clone(),candidate_ref,candidate_commit_sha:commit,candidate_tree_sha:tree,source_prs:sources,local_only:true,pushed:false})
