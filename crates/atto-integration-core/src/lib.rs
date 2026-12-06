@@ -34,8 +34,10 @@ impl ChangeCandidate {
         Ok(())
     }
 }
-pub fn validate_sha(value: &str) -> Result<(), ()> {
-    if (value.len() == 40 || value.len() == 64) && value.bytes().all(|b| b.is_ascii_hexdigit()) { Ok(()) } else { Err(()) }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidSha;
+pub fn validate_sha(value: &str) -> Result<(), InvalidSha> {
+    if (value.len() == 40 || value.len() == 64) && value.bytes().all(|b| b.is_ascii_hexdigit()) { Ok(()) } else { Err(InvalidSha) }
 }
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CandidateError {
