@@ -66,7 +66,12 @@ impl GitHubClient {
             let text = response.text().map_err(|e| format!("read GitHub response: {e}"))?;
             let value: Value = serde_json::from_str(&text)
                 .map_err(|e| format!("GitHub returned non-JSON response ({status}): {e}; body: {}", text.chars().take(400).collect::<String>()))?;
-            if !status.is_success() {
+            // GitHub returns 409 plus the existing request UUID when the same
+            // async merge operation is already pending. Preserve that payload.
+            let existing_async_merge = status == StatusCode::CONFLICT
+                && method == Method::PUT
+                && url.contains("/merge-async");
+            if !status.is_success() && !existing_async_merge {
                 let message = value.get("message").and_then(Value::as_str).unwrap_or("unknown API error");
                 return Err(format!("GitHub API {status}: {message}"));
             }
@@ -81,7 +86,8 @@ impl GitHubClient {
             let separator = if path.contains('?') { '&' } else { '?' };
             let url = format!("{path}{separator}per_page=100&page={page}");
             let value = self.request_json(Method::GET, &url, None)?;
-            let items = value.as_array().ok_or_else(|| format!("expected JSON array from {url}"))?;
+            let items = extract_collection(&value)
+                .ok_or_else(|| format!("expected a recognized collection array in GitHub response from {url}"))?;
             let count = items.len();
             all.extend(items.iter().cloned());
             if count < 100 { break; }
@@ -335,6 +341,17 @@ fn valid_candidate_ref(candidate_ref: &str) -> bool {
         && candidate_ref.matches('/').count() == 1
 }
 
+
+fn extract_collection(value: &Value) -> Option<&Vec<Value>> {
+    if let Some(items) = value.as_array() {
+        // A bare array is used by pull-request reviews and pull-request lists.
+        return Some(unsafe { &*(items as *const Vec<Value>) });
+    }
+    ["workflow_runs", "jobs", "reviews", "artifacts", "items"]
+        .iter()
+        .find_map(|key| value.get(*key).and_then(Value::as_array))
+}
+
 fn validate_repository(repository: &str) -> Result<(), String> {
     let parts: Vec<_> = repository.split('/').collect();
     let safe = |part: &str| {
@@ -377,6 +394,16 @@ fn validate_sha(sha: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn extracts_github_collection_response_shapes() {
+        let runs: Value = serde_json::json!({"total_count":1,"workflow_runs":[{"id":7}]});
+        let jobs: Value = serde_json::json!({"total_count":1,"jobs":[{"id":9}]});
+        let reviews: Value = serde_json::json!([{"id":11}]);
+        assert_eq!(extract_collection(&runs).unwrap()[0]["id"], 7);
+        assert_eq!(extract_collection(&jobs).unwrap()[0]["id"], 9);
+        assert_eq!(extract_collection(&reviews).unwrap()[0]["id"], 11);
+        assert!(extract_collection(&serde_json::json!({"total_count":0})).is_none());
+    }
     #[test]
     fn rejects_malformed_repo_and_sha() {
         assert!(validate_repository("atto-lang").is_err());
