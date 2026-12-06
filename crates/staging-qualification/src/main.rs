@@ -38,7 +38,7 @@ struct Policy{
  required_negative_controls:BTreeMap<String,Vec<String>>,
  #[serde(default)]required_formal_checks:BTreeMap<String,Vec<String>>,
 }
-#[derive(Debug,Serialize,PartialEq,Eq)]
+#[derive(Debug,Clone,Copy,Serialize,PartialEq,Eq)]
 #[serde(rename_all="SCREAMING_SNAKE_CASE")]
 enum QualificationStatus{Qualified,Blocked}
 #[derive(Debug,Serialize)]
