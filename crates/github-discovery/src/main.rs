@@ -299,6 +299,6 @@ mod tests {
     #[test] fn zero_runs_are_not_executed(){assert_eq!(assess("open",false,false,&"a".repeat(40),Some(true),&[]),"NOT_EXECUTED");}
     #[test] fn stale_runs_are_not_accepted(){assert_eq!(assess("open",false,false,&"b".repeat(40),Some(true),&[run(&"a".repeat(40),"completed",Some("success"))]),"STALE_CHECKS_ONLY");}
     #[test] fn failed_run_blocks(){assert_eq!(assess("open",false,false,&"a".repeat(40),Some(true),&[run(&"a".repeat(40),"completed",Some("failure"))]),"CHECKS_FAILED_OR_NEUTRAL");}
-    #[test] fn dependency_extraction_requires_explicit_language(){assert_eq!(parse_explicit_dependencies("Stacked on #12\nSee issue #99\nDepends on #14\nParent PR #21"),vec![12,14,21]);}
+    #[test] fn dependency_extraction_requires_explicit_language(){assert_eq!(parse_explicit_dependencies("Stacked on #12\nSee issue #99\nDepends on #14\nParent PR #21","atto-lang/atto-source.rs"),vec![DependencyIdentity{repository:"atto-lang/atto-source.rs".into(),pull_request:12},DependencyIdentity{repository:"atto-lang/atto-source.rs".into(),pull_request:14},DependencyIdentity{repository:"atto-lang/atto-source.rs".into(),pull_request:21}]);}
     #[test] fn ignores_cross_repository_dependency_urls(){assert!(parse_explicit_dependencies("Stacked on https://github.com/atto-lang/other/pull/90", "atto-lang/atto-source.rs").is_empty());}
 }
