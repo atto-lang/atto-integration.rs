@@ -196,6 +196,21 @@ impl GitHubClient {
         if actual_head != expected_head_sha {
             return Err(format!("candidate head moved: expected {expected_head_sha}, found {actual_head}"));
         }
+        // Fail closed unless classic branch protection exposes required status
+        // checks. Repositories using a native merge queue should enqueue through
+        // that queue instead of calling the direct merge endpoint.
+        let protection = self.request_json(
+            Method::GET,
+            &format!("/repos/{repository}/branches/{expected_base}/protection"),
+            None,
+        ).map_err(|e| format!("cannot verify branch protection; refusing promotion: {e}"))?;
+        let contexts = protection.pointer("/required_status_checks/contexts")
+            .and_then(Value::as_array).map(|v| !v.is_empty()).unwrap_or(false);
+        let named_checks = protection.pointer("/required_status_checks/checks")
+            .and_then(Value::as_array).map(|v| !v.is_empty()).unwrap_or(false);
+        if !contexts && !named_checks {
+            return Err("branch protection has no required status checks; refusing direct promotion".into());
+        }
         self.request_json(Method::PUT, &format!("/repos/{repository}/pulls/{pr_number}/merge"), Some(serde_json::json!({
             "sha": expected_head_sha, "merge_method": "squash"
         })))
