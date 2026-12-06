@@ -28,3 +28,13 @@
 - [ ] Jujutsu stacked-change developer workflow
 - [ ] Pijul patch-composition experiment
 - [ ] Semantic conflict detection for AST, type system, ownership, ABI, runtime contracts
+
+
+## Phase 5 — Local candidate materialization
+- [x] Verify immutable manifest digest, repository/base/head identities, batch constraints, and dependency order
+- [x] Fetch exact PR heads into local-only refs and verify full SHA ancestry
+- [x] Merge candidates cumulatively in a disposable worktree using Git's merge engine
+- [x] Preserve source PR/head/manifest provenance in merge commit trailers
+- [x] Create expected-absent local candidate refs; never push from the materializer
+- [ ] Run exact-candidate integrated backend qualification and capture jobs/steps/negative controls
+- [ ] Add approved remote staging ref promotion with expected-SHA lease and rollback
