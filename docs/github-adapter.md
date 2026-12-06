@@ -27,6 +27,6 @@ SQLite uses WAL and FULL synchronous mode. Receipts are append-only; a later ret
 
 ## Promotion safety
 
-The API provides a separate operation for opening a draft promotion PR from a tested candidate ref. It does not merge. A merge operation is exposed separately and refuses if the promotion PR is closed or its current head SHA differs from the expected candidate SHA. Before using it, callers must evaluate the exact-SHA SQLite gate and rely on protected-branch required checks / merge queue. Do not grant the discovery process merge permissions by default.
+The API provides a separate operation for opening a normal promotion PR from a tested candidate ref. It does not merge. A merge operation is exposed separately and refuses if the promotion PR is closed or its current head SHA differs from the expected candidate SHA. Before using it, callers must evaluate the exact-SHA SQLite gate and rely on protected-branch required checks / merge queue. Do not grant the discovery process merge permissions by default.
 
 GitHub does not offer a general multi-repository atomic transaction. Promote each repository under its own branch protection, then publish an ecosystem snapshot of exact resulting commit SHAs.
