@@ -91,6 +91,13 @@ enum Command {
         #[arg(long)]
         request_id: String,
     },
+    /// Check whether a queued PR has eventually merged and report its merge commit SHA.
+    PrStatus {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        pr: u64,
+    },
     /// Publish a candidate commit already present in the remote object database to a safe candidate ref.
     PublishCandidate {
         #[arg(long)]
@@ -240,6 +247,20 @@ fn run() -> Result<(), String> {
                 return Err(format!("GitHub merge-queue request failed: {result}"));
             } else if request_id.is_empty() {
                 println!("Inspect GitHub response before taking any further action: {result}");
+            }
+        }
+        Command::PrStatus { repo, pr } => {
+            let client = GitHubClient::from_env()?;
+            let result = client.pull_request_status(&repo, pr)?;
+            let state = result.get("state").and_then(serde_json::Value::as_str).unwrap_or("unknown");
+            let merged = result.get("merged").and_then(serde_json::Value::as_bool).unwrap_or(false);
+            let head = result.pointer("/head/sha").and_then(serde_json::Value::as_str).unwrap_or("unknown");
+            let base = result.pointer("/base/ref").and_then(serde_json::Value::as_str).unwrap_or("unknown");
+            let merge_sha = result.get("merge_commit_sha").and_then(serde_json::Value::as_str).unwrap_or("");
+            if merged && !merge_sha.is_empty() {
+                println!("MERGED: {repo} PR #{pr} {head} -> {base}; merge_commit_sha={merge_sha}");
+            } else {
+                println!("NOT_MERGED: {repo} PR #{pr}; state={state}; head={head}; base={base}");
             }
         }
         Command::MergeResult { repo, pr, request_id } => {
