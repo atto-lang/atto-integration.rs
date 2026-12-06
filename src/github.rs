@@ -172,7 +172,7 @@ impl GitHubClient {
         validate_repository(repository)?;
         if candidate_ref.trim().is_empty() || base.trim().is_empty() { return Err("candidate ref and base must be non-empty".into()); }
         self.request_json(Method::POST, &format!("/repos/{repository}/pulls"), Some(serde_json::json!({
-            "head": candidate_ref, "base": base, "title": title, "body": body, "draft": true
+            "head": candidate_ref, "base": base, "title": title, "body": body, "draft": false
         })))
     }
 
