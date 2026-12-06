@@ -71,7 +71,7 @@ impl Github {
         headers.insert(header::ACCEPT, header::HeaderValue::from_static("application/vnd.github+json"));
         headers.insert("X-GitHub-Api-Version", header::HeaderValue::from_static("2022-11-28"));
         headers.insert(header::USER_AGENT, header::HeaderValue::from_static("atto-integration-train"));
-        headers.insert(header::AUTHORIZATION, header::HeaderValue::from_str(&format!("Bearer {token}"))?);
+        headers.insert(header::AUTHORIZATION, format!("Bearer {token}").parse::<header::HeaderValue>()?);
         Ok(Self { client: Client::builder().default_headers(headers).build()? })
     }
 
@@ -162,16 +162,18 @@ impl Github {
 
 fn parse_explicit_dependencies(body: &str) -> Vec<u64> {
     let mut found = std::collections::BTreeSet::new();
+    const PHRASES: [&str; 5] = ["stacked on ", "depends on ", "depends upon ", "requires pr ", "parent pr "];
     for line in body.lines() {
-        let lower = line.to_ascii_lowercase();
-        if !(lower.contains("stacked on") || lower.contains("depends on") || lower.contains("depends upon") || lower.contains("requires pr") || lower.contains("parent pr")) { continue; }
-        let bytes = line.as_bytes();
-        for index in 0..bytes.len() {
-            if bytes[index] == b'#' {
-                let end = (index + 1..bytes.len()).find(|i| !bytes[*i].is_ascii_digit()).unwrap_or(bytes.len());
-                if end > index + 1 {
-                    if let Ok(number) = line[index + 1..end].parse::<u64>() { found.insert(number); }
+        let lower = line.trim().to_ascii_lowercase();
+        for phrase in PHRASES {
+            if let Some(mut tail) = lower.strip_prefix(phrase) {
+                tail = tail.trim_start();
+                if let Some(rest) = tail.strip_prefix("pr ") { tail = rest.trim_start(); }
+                if let Some(digits) = tail.strip_prefix('#') {
+                    let number_text: String = digits.chars().take_while(|c| c.is_ascii_digit()).collect();
+                    if let Ok(number) = number_text.parse::<u64>() { found.insert(number); }
                 }
+                break;
             }
         }
     }
