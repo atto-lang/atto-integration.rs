@@ -43,7 +43,7 @@ fn validate_dependency_order(m:&Manifest,repository:&str,through:usize)->Result<
 }
 fn norm(s:&str)->String{let mut x=s.trim().to_owned();for p in ["https://github.com/","http://github.com/","git@github.com:","ssh://git@github.com/"]{if let Some(r)=x.strip_prefix(p){x=r.to_owned();break;}}if let Some(r)=x.strip_suffix(".git"){x=r.to_owned();}x.trim_end_matches('/').to_ascii_lowercase()}
 fn ensure_clean(repo:&Path)->Result<(),Box<dyn Error>>{if !txt(repo,["status","--porcelain","--untracked-files=all"])?.is_empty(){return Err(err("working tree is dirty"));}Ok(())}
-fn ancestor(repo:&Path,base:&str,head:&str)->Result<(),Box<dyn Error>>{let s=Command::new("git").arg("-C").arg(repo).args(["merge-base","--is-ancestor",base,head]).status()?;if !s.success(){return Err(err(format!("PR head {head} is not descended from base {base}")));}Ok(())}
+fn ensure_common_history(repo:&Path,base:&str,head:&str)->Result<(),Box<dyn Error>>{let merge_base=txt(repo,["merge-base",base,head])?;if !valid_sha(&merge_base){return Err(err(format!("no valid merge base for PR head {head} and recorded base {base}")));}Ok(())}
 fn fetch_pr(repo:&Path,n:u64,digest:&str)->Result<String,Box<dyn Error>>{let r=format!("refs/atto-integration/fetched/{digest}/pr-{n}");let spec=format!("refs/pull/{n}/head:{r}");git(repo,["fetch","--no-tags","origin",spec.as_str()])?;Ok(r)}
 fn worktree(repo:&Path,base:&str,digest:&str,index:usize)->Result<PathBuf,Box<dyn Error>>{let root=env::temp_dir().join("atto-integration");fs::create_dir_all(&root)?;let p=root.join(format!("{}-{}-{index}",&digest[..16],std::process::id()));if p.exists(){return Err(err("temporary worktree path already exists"));}git(repo,["worktree","add","--detach",p.to_str().ok_or("invalid worktree path")?,base])?;Ok(p)}
 fn merge_one(w:&Path,c:&Candidate,r:&str,d:&str)->Result<String,Box<dyn Error>>{
@@ -73,7 +73,7 @@ fn materialize(repo:&Path,m:&Manifest,index:usize)->Result<Receipt,Box<dyn Error
    let r=fetch_pr(repo,c.pull_request,&m.manifest_sha256)?;
    let h=txt(repo,["rev-parse",format!("{r}^{{commit}}").as_str()])?;
    if h!=c.head_sha{return Err(err(format!("PR #{} fetched head differs from manifest",c.pull_request)));}
-   ancestor(repo,&b.base_sha,&h)?;
+   ensure_common_history(repo,&b.base_sha,&h)?;
    all_candidates.push(c);
    refs.push(r);
   }
