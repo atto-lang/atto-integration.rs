@@ -85,7 +85,7 @@ impl PromotionGate {
                 .filter(|receipt| receipt.repository == self.repository && receipt.check_name == *expected)
                 .collect();
 
-            let exact = matching.iter().find(|r| r.candidate_sha == self.candidate_sha);
+            let exact = matching.iter().rev().find(|r| r.candidate_sha == self.candidate_sha);
             match exact {
                 None => {
                     if matching.is_empty() { missing.push(expected.clone()); }
