@@ -45,7 +45,7 @@ impl GitHubClient {
             let mut request = self.client.request(method.clone(), &url)
                 .bearer_auth(&self.token)
                 .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28");
+                .header("X-GitHub-Api-Version", "2026-03-10");
             if let Some(ref value) = body { request = request.json(value); }
             let response = request.send().map_err(|e| format!("GitHub request failed: {e}"))?;
             let status = response.status();
