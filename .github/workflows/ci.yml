@@ -10,9 +10,12 @@ on:
 permissions:
   contents: read
 
+# Keep one running validation per PR and the newest pending revision.
+# cancel-in-progress=false avoids cancelling a job halfway through a step;
+# GitHub may still replace an older pending run with the newest PR revision.
 concurrency:
-  group: atto-integration-ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: atto-integration-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
 
 jobs:
   rust:

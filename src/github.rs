@@ -45,7 +45,7 @@ impl GitHubClient {
             let mut request = self.client.request(method.clone(), &url)
                 .bearer_auth(&self.token)
                 .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2026-03-10");
+                .header("X-GitHub-Api-Version", "2022-11-28");
             if let Some(ref value) = body { request = request.json(value); }
             let response = request.send().map_err(|e| format!("GitHub request failed: {e}"))?;
             let status = response.status();
@@ -199,6 +199,7 @@ impl GitHubClient {
         &self, repository: &str, pr_number: u64, expected_head_sha: &str, expected_base: &str
     ) -> Result<Value, String> {
         validate_repository(repository)?;
+        validate_branch_name(expected_base)?;
         validate_sha(expected_head_sha)?;
         let pr = self.request_json(Method::GET, &format!("/repos/{repository}/pulls/{pr_number}"), None)?;
         let actual_head = pr.pointer("/head/sha").and_then(Value::as_str).unwrap_or("");
@@ -302,9 +303,10 @@ impl GitHubClient {
         // Fail closed unless classic branch protection exposes required status
         // checks. Repositories using a native merge queue should enqueue through
         // that queue instead of calling the direct merge endpoint.
+        let encoded_base = expected_base.split('/').map(|s| urlencoding::encode(s).to_string()).collect::<Vec<_>>().join("%2F");
         let protection = self.request_json(
             Method::GET,
-            &format!("/repos/{repository}/branches/{expected_base}/protection"),
+            &format!("/repos/{repository}/branches/{encoded_base}/protection"),
             None,
         ).map_err(|e| format!("cannot verify branch protection; refusing promotion: {e}"))?;
         let contexts = protection.pointer("/required_status_checks/contexts")
@@ -346,6 +348,8 @@ fn valid_candidate_ref(candidate_ref: &str) -> bool {
         && !candidate_ref.contains("..")
         && !candidate_ref.ends_with('/')
         && !candidate_ref.ends_with('.')
+        && !candidate_ref.ends_with(".lock")
+        && !candidate_ref.split('/').any(|part| part.is_empty() || part.starts_with('.') || part.ends_with('.'))
         && candidate_ref.matches('/').count() == 1
 }
 
@@ -437,6 +441,8 @@ mod tests {
         assert!(!valid_candidate_ref("refs/heads/main"));
         assert!(!valid_candidate_ref("integration/candidate-name/extra"));
         assert!(!valid_candidate_ref("integration/candidate-name."));
+        assert!(!valid_candidate_ref("integration/candidate-name.lock"));
+        assert!(!valid_candidate_ref("integration/candidate-./nested"));
     }
     #[test]
     fn in_progress_jobs_are_not_receipts() {
