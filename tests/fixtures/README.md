@@ -1,3 +1,3 @@
-# Test fixtures
+# Synthetic staging fixtures
 
-Place deterministic candidate manifests, redacted GitHub API snapshots, workflow-run fixtures, and expected integration plans here. Never commit access tokens, credentials, private keys, or unredacted secrets.
+Cover exact-head jobs/steps, zero-step and skipped jobs, stale checks, review supersession, typed cross-repository dependencies, missing prerequisites, cycles, overlapping paths, differing base SHAs, and batch-size limits. Do not commit credentials or raw private repository data.

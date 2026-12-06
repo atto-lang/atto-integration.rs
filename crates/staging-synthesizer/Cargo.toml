@@ -1,0 +1,12 @@
+[package]
+name = "staging-synthesizer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[[bin]]
+name = "atto-staging-plan"
+path = "src/main.rs"
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"

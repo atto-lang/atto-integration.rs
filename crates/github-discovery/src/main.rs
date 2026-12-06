@@ -45,10 +45,13 @@ struct PullSnapshot {
     body: String,
     labels: Vec<String>,
     changed_paths: Vec<String>,
-    explicit_dependencies: Vec<u64>,
+    explicit_dependencies: Vec<DependencyIdentity>,
+    approved_reviewers: Vec<String>,
     workflow_runs: Vec<WorkflowSnapshot>,
     assessment: String,
 }
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+struct DependencyIdentity { repository: String, pull_request: u64 }
 #[derive(Debug, Serialize)]
 struct WorkflowSnapshot {
     id: u64,
@@ -59,6 +62,16 @@ struct WorkflowSnapshot {
     head_sha: String,
     url: String,
     created_at: String,
+    jobs: Vec<JobSnapshot>,
+    executed_steps: u32,
+}
+#[derive(Debug, Serialize)]
+struct JobSnapshot {
+    id: u64,
+    name: String,
+    status: String,
+    conclusion: Option<String>,
+    executed_steps: u32,
 }
 
 #[derive(Clone)]
@@ -107,7 +120,7 @@ impl Github {
         if encoded.split('/').count() != 2 { return Err(format!("invalid repository: {repository}").into()); }
         let pulls_url = format!("{API}/repos/{encoded}/pulls?state=open&sort=updated&direction=desc");
         let raw_pulls = self.array_pages(&pulls_url, None).await?;
-        let truncated = raw_pulls.len() > limit;
+        let truncated = raw_pulls.len() > limit || raw_pulls.len() == PER_PAGE * 10;
         let mut pulls = Vec::new();
         for raw in raw_pulls.into_iter().take(limit) {
             let number = raw["number"].as_u64().ok_or("PR missing number")?;
@@ -117,18 +130,60 @@ impl Github {
             let changed_paths = files.iter().filter_map(|f| f["filename"].as_str().map(str::to_owned)).collect::<Vec<_>>();
             let runs_url = format!("{API}/repos/{encoded}/actions/runs?head_sha={head_sha}&event=pull_request");
             let raw_runs = self.array_pages(&runs_url, Some("workflow_runs")).await?;
-            let workflow_runs = raw_runs.iter().map(|run| WorkflowSnapshot {
-                id: run["id"].as_u64().unwrap_or_default(),
-                name: run["name"].as_str().unwrap_or_default().to_owned(),
-                event: run["event"].as_str().unwrap_or_default().to_owned(),
-                status: run["status"].as_str().unwrap_or("unknown").to_owned(),
-                conclusion: run["conclusion"].as_str().map(str::to_owned),
-                head_sha: run["head_sha"].as_str().unwrap_or_default().to_owned(),
-                url: run["html_url"].as_str().unwrap_or_default().to_owned(),
-                created_at: run["created_at"].as_str().unwrap_or_default().to_owned(),
-            }).collect::<Vec<_>>();
+            let mut workflow_runs = Vec::new();
+            for run in &raw_runs {
+                let run_id = run["id"].as_u64().unwrap_or_default();
+                let jobs_url = format!("{API}/repos/{encoded}/actions/runs/{run_id}/jobs");
+                let raw_jobs = self.array_pages(&jobs_url, Some("jobs")).await?;
+                let mut jobs = Vec::new();
+                let mut total_executed_steps = 0u32;
+                for job in &raw_jobs {
+                    let job_id = job["id"].as_u64().unwrap_or_default();
+                    let steps = job["steps"].as_array().cloned().unwrap_or_default();
+                    let executed_steps = steps.iter().filter(|step| {
+                        step["status"].as_str() == Some("completed")
+                            && step["conclusion"].as_str() != Some("skipped")
+                    }).count() as u32;
+                    total_executed_steps += executed_steps;
+                    jobs.push(JobSnapshot {
+                        id: job_id,
+                        name: job["name"].as_str().unwrap_or_default().to_owned(),
+                        status: job["status"].as_str().unwrap_or("unknown").to_owned(),
+                        conclusion: job["conclusion"].as_str().map(str::to_owned),
+                        executed_steps,
+                    });
+                }
+                workflow_runs.push(WorkflowSnapshot {
+                    id: run_id,
+                    name: run["name"].as_str().unwrap_or_default().to_owned(),
+                    event: run["event"].as_str().unwrap_or_default().to_owned(),
+                    status: run["status"].as_str().unwrap_or("unknown").to_owned(),
+                    conclusion: run["conclusion"].as_str().map(str::to_owned),
+                    head_sha: run["head_sha"].as_str().unwrap_or_default().to_owned(),
+                    url: run["html_url"].as_str().unwrap_or_default().to_owned(),
+                    created_at: run["created_at"].as_str().unwrap_or_default().to_owned(),
+                    jobs,
+                    executed_steps: total_executed_steps,
+                });
+            }
+            let reviews_url = format!("{API}/repos/{encoded}/pulls/{number}/reviews");
+            let raw_reviews = self.array_pages(&reviews_url, None).await?;
+            let mut latest_reviews = std::collections::BTreeMap::<String, String>::new();
+            for review in raw_reviews {
+                if let (Some(user), Some(state)) = (review["user"]["login"].as_str(), review["state"].as_str()) {
+                    let submitted = review["submitted_at"].as_str().unwrap_or_default().to_owned();
+                    let key = format!("{submitted}:{:020}", review["id"].as_u64().unwrap_or_default());
+                    let previous_key = latest_reviews.get(user).map(|value| value.split_once('|').map(|x| x.0.to_owned()).unwrap_or_default()).unwrap_or_default();
+                    if key >= previous_key {
+                        latest_reviews.insert(user.to_owned(), format!("{key}|{state}"));
+                    }
+                }
+            }
+            let approved_reviewers = latest_reviews.into_iter()
+                .filter_map(|(user, value)| value.split_once('|').filter(|(_,state)| *state == "APPROVED").map(|_| user))
+                .collect::<Vec<_>>();
             let body = raw["body"].as_str().unwrap_or_default().to_owned();
-            let explicit_dependencies = parse_explicit_dependencies(&body);
+            let explicit_dependencies = parse_explicit_dependencies(&body, encoded);
             let draft = raw["draft"].as_bool().unwrap_or(true);
             let state = raw["state"].as_str().unwrap_or("unknown").to_owned();
             let merged = raw["merged"].as_bool().unwrap_or(false);
@@ -152,6 +207,7 @@ impl Github {
                 labels: raw["labels"].as_array().cloned().unwrap_or_default().iter().filter_map(|l| l["name"].as_str().map(str::to_owned)).collect(),
                 changed_paths,
                 explicit_dependencies,
+                approved_reviewers,
                 workflow_runs,
                 assessment,
             });
@@ -160,18 +216,26 @@ impl Github {
     }
 }
 
-fn parse_explicit_dependencies(body: &str) -> Vec<u64> {
+fn parse_explicit_dependencies(body: &str, current_repository: &str) -> Vec<DependencyIdentity> {
     let mut found = std::collections::BTreeSet::new();
     const PHRASES: [&str; 5] = ["stacked on ", "depends on ", "depends upon ", "requires pr ", "parent pr "];
     for line in body.lines() {
-        let lower = line.trim().to_ascii_lowercase();
+        let lower = line.trim().trim_start_matches(|ch: char| matches!(ch, '*' | '#' | '>' | ' ')).to_ascii_lowercase();
         for phrase in PHRASES {
             if let Some(mut tail) = lower.strip_prefix(phrase) {
                 tail = tail.trim_start();
                 if let Some(rest) = tail.strip_prefix("pr ") { tail = rest.trim_start(); }
-                if let Some(digits) = tail.strip_prefix('#') {
-                    let number_text: String = digits.chars().take_while(|c| c.is_ascii_digit()).collect();
-                    if let Ok(number) = number_text.parse::<u64>() { found.insert(number); }
+                let token = tail.split_whitespace().next().unwrap_or_default().trim_start_matches('[').trim_start_matches('(');
+                let (repository, number_text) = if let Some((repo, number)) = token.rsplit_once('#') {
+                    (repo.to_owned(), number)
+                } else if let Some(number) = token.strip_prefix('#') {
+                    (current_repository.to_owned(), number)
+                } else { break; };
+                if repository.split('/').count() == 2 && repository.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '/')) {
+                    let digits: String = number_text.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+                    if let Ok(pull_request) = digits.parse::<u64>() {
+                        found.insert(DependencyIdentity { repository, pull_request });
+                    }
                 }
                 break;
             }
@@ -190,8 +254,18 @@ fn assess(state: &str, merged: bool, draft: bool, head_sha: &str, mergeable: Opt
     if current.is_empty() { return "STALE_CHECKS_ONLY".into(); }
     if current.iter().any(|run| run.status != "completed") { return "CHECKS_IN_PROGRESS".into(); }
     if current.iter().any(|run| run.conclusion.as_deref() != Some("success")) { return "CHECKS_FAILED_OR_NEUTRAL".into(); }
-    // Workflow-run summaries do not prove that jobs and steps actually executed.
-    "CHECK_RUNS_GREEN_STEPS_UNVERIFIED".into()
+    if current.iter().any(|run| run.jobs.is_empty() || run.executed_steps == 0
+        || run.jobs.iter().any(|job| job.executed_steps == 0 && job.status == "completed")) {
+        return "NOT_EXECUTED".into();
+    }
+    if current.iter().any(|run| run.jobs.iter().any(|job| job.status != "completed")) {
+        return "CHECKS_IN_PROGRESS".into();
+    }
+    if current.iter().any(|run| run.jobs.iter().any(|job| job.conclusion.as_deref() != Some("success"))) {
+        return "CHECKS_FAILED_OR_NEUTRAL".into();
+    }
+    // Execution is established, but required-check policy and semantic gates are separate.
+    "CHECKS_EXECUTED_GREEN_POLICY_UNVERIFIED".into()
 }
 
 fn now_utc() -> String {
@@ -210,7 +284,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     if args.len() < 2 { return Err("usage: atto-github-discover <config.json> <output.json>".into()); }
     let config: Config = serde_json::from_str(&fs::read_to_string(&args[0])?)?;
-    if config.repositories.is_empty() { return Err("config.repositories must not be empty".into()); }
+    if config.repositories.is_empty() { return Err("config.repositories must not be empty".into()); }\n    if config.max_pull_requests_per_repository == 0 || config.max_pull_requests_per_repository > PER_PAGE * 10 { return Err("max_pull_requests_per_repository must be between 1 and 1000".into()); }
     let token = env::var("GITHUB_TOKEN").map_err(|_| "GITHUB_TOKEN environment variable is required")?;
     let github = Github::new(&token)?;
     let mut repositories = Vec::new();
@@ -228,13 +302,14 @@ async fn run() -> Result<(), Box<dyn Error>> {
 mod tests {
     use super::*;
     fn run(sha: &str, status: &str, conclusion: Option<&str>) -> WorkflowSnapshot {
-        WorkflowSnapshot {id:1,name:"CI".into(),event:"pull_request".into(),status:status.into(),conclusion:conclusion.map(str::to_owned),head_sha:sha.into(),url:"".into(),created_at:"".into()}
+        WorkflowSnapshot {id:1,name:"CI".into(),event:"pull_request".into(),status:status.into(),conclusion:conclusion.map(str::to_owned),head_sha:sha.into(),url:"".into(),created_at:"".into(),jobs:vec![JobSnapshot{id:2,name:"unit".into(),status:"completed".into(),conclusion:Some("success".into()),executed_steps:2}],executed_steps:2}
     }
     #[test] fn draft_never_becomes_eligible(){assert_eq!(assess("open",false,true,&"a".repeat(40),Some(true),&[run(&"a".repeat(40),"completed",Some("success"))]),"DRAFT");}
-    #[test] fn mergeable_is_not_enough(){assert_eq!(assess("open",false,false,&"a".repeat(40),Some(true),&[run(&"a".repeat(40),"completed",Some("success"))]),"CHECK_RUNS_GREEN_STEPS_UNVERIFIED");}
+    #[test] fn mergeable_is_not_enough(){assert_eq!(assess("open",false,false,&"a".repeat(40),Some(true),&[run(&"a".repeat(40),"completed",Some("success"))]),"CHECKS_EXECUTED_GREEN_POLICY_UNVERIFIED");}
     #[test] fn zero_runs_are_not_executed(){assert_eq!(assess("open",false,false,&"a".repeat(40),Some(true),&[]),"NOT_EXECUTED");}
     #[test] fn stale_runs_are_not_accepted(){assert_eq!(assess("open",false,false,&"b".repeat(40),Some(true),&[run(&"a".repeat(40),"completed",Some("success"))]),"STALE_CHECKS_ONLY");}
     #[test] fn failed_run_blocks(){assert_eq!(assess("open",false,false,&"a".repeat(40),Some(true),&[run(&"a".repeat(40),"completed",Some("failure"))]),"CHECKS_FAILED_OR_NEUTRAL");}
-    #[test] fn dependency_extraction_requires_explicit_language(){assert_eq!(parse_explicit_dependencies("Stacked on #12\nSee issue #99\nDepends on #14\nParent PR #21"),vec![12,14,21]);}
-    #[test] fn ignores_cross_repository_dependency_urls(){assert!(parse_explicit_dependencies("Stacked on https://github.com/atto-lang/other/pull/90").is_empty());}
+    #[test] fn dependency_extraction_requires_explicit_language(){assert_eq!(parse_explicit_dependencies("Stacked on #12\nSee issue #99\nDepends on #14\nParent PR #21","atto-lang/atto-source.rs"),vec![DependencyIdentity{repository:"atto-lang/atto-source.rs".into(),pull_request:12},DependencyIdentity{repository:"atto-lang/atto-source.rs".into(),pull_request:14},DependencyIdentity{repository:"atto-lang/atto-source.rs".into(),pull_request:21}]);}
+    #[test] fn parses_markdown_stacked_reference(){assert_eq!(parse_explicit_dependencies("**Stacked on [atto-lang/atto-source.llvm#1875](https://github.com/atto-lang/atto-source.llvm/pull/1875)**","atto-lang/atto-source.rs"),vec![DependencyIdentity{repository:"atto-lang/atto-source.llvm".into(),pull_request:1875}]);}
+    #[test] fn ignores_cross_repository_dependency_urls(){assert!(parse_explicit_dependencies("Stacked on https://github.com/atto-lang/other/pull/90", "atto-lang/atto-source.rs").is_empty());}
 }
