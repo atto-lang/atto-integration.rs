@@ -46,6 +46,7 @@ struct PullSnapshot {
     labels: Vec<String>,
     changed_paths: Vec<String>,
     explicit_dependencies: Vec<u64>,
+    approved_reviewers: Vec<String>,
     workflow_runs: Vec<WorkflowSnapshot>,
     assessment: String,
 }
@@ -59,6 +60,16 @@ struct WorkflowSnapshot {
     head_sha: String,
     url: String,
     created_at: String,
+    jobs: Vec<JobSnapshot>,
+    executed_steps: u32,
+}
+#[derive(Debug, Serialize)]
+struct JobSnapshot {
+    id: u64,
+    name: String,
+    status: String,
+    conclusion: Option<String>,
+    executed_steps: u32,
 }
 
 #[derive(Clone)]
@@ -117,16 +128,58 @@ impl Github {
             let changed_paths = files.iter().filter_map(|f| f["filename"].as_str().map(str::to_owned)).collect::<Vec<_>>();
             let runs_url = format!("{API}/repos/{encoded}/actions/runs?head_sha={head_sha}&event=pull_request");
             let raw_runs = self.array_pages(&runs_url, Some("workflow_runs")).await?;
-            let workflow_runs = raw_runs.iter().map(|run| WorkflowSnapshot {
-                id: run["id"].as_u64().unwrap_or_default(),
-                name: run["name"].as_str().unwrap_or_default().to_owned(),
-                event: run["event"].as_str().unwrap_or_default().to_owned(),
-                status: run["status"].as_str().unwrap_or("unknown").to_owned(),
-                conclusion: run["conclusion"].as_str().map(str::to_owned),
-                head_sha: run["head_sha"].as_str().unwrap_or_default().to_owned(),
-                url: run["html_url"].as_str().unwrap_or_default().to_owned(),
-                created_at: run["created_at"].as_str().unwrap_or_default().to_owned(),
-            }).collect::<Vec<_>>();
+            let mut workflow_runs = Vec::new();
+            for run in &raw_runs {
+                let run_id = run["id"].as_u64().unwrap_or_default();
+                let jobs_url = format!("{API}/repos/{encoded}/actions/runs/{run_id}/jobs");
+                let raw_jobs = self.array_pages(&jobs_url, Some("jobs")).await?;
+                let mut jobs = Vec::new();
+                let mut total_executed_steps = 0u32;
+                for job in &raw_jobs {
+                    let job_id = job["id"].as_u64().unwrap_or_default();
+                    let steps = job["steps"].as_array().cloned().unwrap_or_default();
+                    let executed_steps = steps.iter().filter(|step| {
+                        step["status"].as_str() == Some("completed")
+                            && step["conclusion"].as_str() != Some("skipped")
+                    }).count() as u32;
+                    total_executed_steps += executed_steps;
+                    jobs.push(JobSnapshot {
+                        id: job_id,
+                        name: job["name"].as_str().unwrap_or_default().to_owned(),
+                        status: job["status"].as_str().unwrap_or("unknown").to_owned(),
+                        conclusion: job["conclusion"].as_str().map(str::to_owned),
+                        executed_steps,
+                    });
+                }
+                workflow_runs.push(WorkflowSnapshot {
+                    id: run_id,
+                    name: run["name"].as_str().unwrap_or_default().to_owned(),
+                    event: run["event"].as_str().unwrap_or_default().to_owned(),
+                    status: run["status"].as_str().unwrap_or("unknown").to_owned(),
+                    conclusion: run["conclusion"].as_str().map(str::to_owned),
+                    head_sha: run["head_sha"].as_str().unwrap_or_default().to_owned(),
+                    url: run["html_url"].as_str().unwrap_or_default().to_owned(),
+                    created_at: run["created_at"].as_str().unwrap_or_default().to_owned(),
+                    jobs,
+                    executed_steps: total_executed_steps,
+                });
+            }
+            let reviews_url = format!("{API}/repos/{encoded}/pulls/{number}/reviews");
+            let raw_reviews = self.array_pages(&reviews_url, None).await?;
+            let mut latest_reviews = std::collections::BTreeMap::<String, String>::new();
+            for review in raw_reviews {
+                if let (Some(user), Some(state)) = (review["user"]["login"].as_str(), review["state"].as_str()) {
+                    let submitted = review["submitted_at"].as_str().unwrap_or_default().to_owned();
+                    let key = format!("{submitted}:{:020}", review["id"].as_u64().unwrap_or_default());
+                    let previous_key = latest_reviews.get(user).map(|value| value.split_once('|').map(|x| x.0.to_owned()).unwrap_or_default()).unwrap_or_default();
+                    if key >= previous_key {
+                        latest_reviews.insert(user.to_owned(), format!("{key}|{state}"));
+                    }
+                }
+            }
+            let approved_reviewers = latest_reviews.into_iter()
+                .filter_map(|(user, value)| value.split_once('|').filter(|(_,state)| *state == "APPROVED").map(|_| user))
+                .collect::<Vec<_>>();
             let body = raw["body"].as_str().unwrap_or_default().to_owned();
             let explicit_dependencies = parse_explicit_dependencies(&body);
             let draft = raw["draft"].as_bool().unwrap_or(true);
@@ -152,6 +205,7 @@ impl Github {
                 labels: raw["labels"].as_array().cloned().unwrap_or_default().iter().filter_map(|l| l["name"].as_str().map(str::to_owned)).collect(),
                 changed_paths,
                 explicit_dependencies,
+                approved_reviewers,
                 workflow_runs,
                 assessment,
             });
