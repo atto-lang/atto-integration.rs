@@ -132,6 +132,12 @@ impl GitHubClient {
             runs.extend(self.paged_get(&format!("/repos/{repository}/actions/runs?head_sha={candidate_sha}&event={event}"))?);
         }
         let mut seen_runs = std::collections::HashSet::new();
+        // Append old attempts before newer attempts so SQLite's latest-receipt
+        // policy cannot let an older failure overwrite newer successful evidence.
+        runs.sort_by(|a, b| {
+            a.get("created_at").and_then(Value::as_str).unwrap_or("")
+                .cmp(b.get("created_at").and_then(Value::as_str).unwrap_or(""))
+        });
         let mut receipts = Vec::new();
         for run in runs {
             let run_sha = run.get("head_sha").and_then(Value::as_str).unwrap_or("");
