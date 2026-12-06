@@ -69,3 +69,29 @@ fn empty_manifest_is_valid_and_plans_empty() {
     let plan = plan_batches(&input, 5).expect("empty batch is valid");
     assert!(plan.batches.is_empty());
 }
+
+#[test]
+fn rejects_unsafe_repository_and_branch_names() {
+    let mut input = manifest(vec![candidate("ok", 1, vec![])]);
+    input.candidates[0].repository = "atto-lang/../private".into();
+    assert!(matches!(input.validate(), Err(ManifestError::InvalidRepository(_))));
+
+    let mut input = manifest(vec![candidate("ok", 1, vec![])]);
+    input.candidates[0].base_branch = "main?ref=evil".into();
+    assert!(matches!(input.validate(), Err(ManifestError::InvalidBranch(_))));
+}
+
+#[test]
+fn rejects_duplicate_dependency_edges() {
+    let input = manifest(vec![
+        candidate("a", 1, vec![]),
+        candidate("b", 2, vec!["a", "a"]),
+    ]);
+    assert!(matches!(input.validate(), Err(ManifestError::DuplicateDependency { .. })));
+}
+
+#[test]
+fn rejects_batches_larger_than_policy_limit() {
+    let input = manifest((0..16).map(|i| candidate(&format!("c{i}"), i + 1, vec![])).collect());
+    assert!(matches!(plan_batches(&input, 16), Err(atto_integration::PlanError::BatchSizeTooLarge(16))));
+}

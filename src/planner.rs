@@ -10,6 +10,7 @@ pub struct Plan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanError {
     InvalidBatchSize,
+    BatchSizeTooLarge(usize),
     Manifest(ManifestError),
 }
 
@@ -17,6 +18,7 @@ impl std::fmt::Display for PlanError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidBatchSize => write!(f, "batch size must be greater than zero"),
+            Self::BatchSizeTooLarge(size) => write!(f, "batch size {size} exceeds the maximum of 15"),
             Self::Manifest(error) => write!(f, "invalid manifest: {error}"),
         }
     }
@@ -36,6 +38,9 @@ impl From<ManifestError> for PlanError {
 pub fn plan_batches(manifest: &Manifest, batch_size: usize) -> Result<Plan, PlanError> {
     if batch_size == 0 {
         return Err(PlanError::InvalidBatchSize);
+    }
+    if batch_size > 15 {
+        return Err(PlanError::BatchSizeTooLarge(batch_size));
     }
     manifest.validate()?;
     let ordered_candidate_ids = manifest.topological_order()?;

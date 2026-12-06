@@ -35,6 +35,9 @@ pub enum ManifestError {
     UnsupportedSchema(u32),
     EmptyBatchId,
     EmptyCandidateId,
+    InvalidCandidateId(String),
+    InvalidBranch(String),
+    DuplicateDependency { candidate: String, dependency: String },
     DuplicateCandidateId(String),
     InvalidRepository(String),
     InvalidPullRequest(String),
@@ -51,6 +54,9 @@ impl std::fmt::Display for ManifestError {
             Self::UnsupportedSchema(v) => write!(f, "unsupported schema_version {v}; expected 1"),
             Self::EmptyBatchId => write!(f, "batch_id must not be empty"),
             Self::EmptyCandidateId => write!(f, "candidate id must not be empty"),
+            Self::InvalidCandidateId(id) => write!(f, "candidate id must be a safe slug: {id}"),
+            Self::InvalidBranch(branch) => write!(f, "invalid target branch name: {branch}"),
+            Self::DuplicateDependency { candidate, dependency } => write!(f, "{candidate} repeats dependency {dependency}"),
             Self::DuplicateCandidateId(id) => write!(f, "duplicate candidate id: {id}"),
             Self::InvalidRepository(repo) => write!(f, "repository must be owner/name: {repo}"),
             Self::InvalidPullRequest(id) => write!(f, "pull_request must be greater than zero for {id}"),
@@ -73,6 +79,9 @@ impl Manifest {
         if self.batch_id.trim().is_empty() {
             return Err(ManifestError::EmptyBatchId);
         }
+        if !safe_slug(&self.batch_id) {
+            return Err(ManifestError::InvalidCandidateId(self.batch_id.clone()));
+        }
 
         let mut ids = HashSet::new();
         let mut prs = HashSet::new();
@@ -81,12 +90,18 @@ impl Manifest {
             if candidate.id.trim().is_empty() {
                 return Err(ManifestError::EmptyCandidateId);
             }
+            if !safe_slug(&candidate.id) {
+                return Err(ManifestError::InvalidCandidateId(candidate.id.clone()));
+            }
             if !ids.insert(candidate.id.clone()) {
                 return Err(ManifestError::DuplicateCandidateId(candidate.id.clone()));
             }
             let parts: Vec<&str> = candidate.repository.split('/').collect();
-            if parts.len() != 2 || parts.iter().any(|part| part.trim().is_empty()) {
+            if parts.len() != 2 || parts.iter().any(|part| !safe_slug(part)) {
                 return Err(ManifestError::InvalidRepository(candidate.repository.clone()));
+            }
+            if !safe_branch_name(&candidate.base_branch) {
+                return Err(ManifestError::InvalidBranch(candidate.base_branch.clone()));
             }
             if candidate.pull_request == 0 {
                 return Err(ManifestError::InvalidPullRequest(candidate.id.clone()));
@@ -103,7 +118,14 @@ impl Manifest {
         }
 
         for candidate in &self.candidates {
+            let mut unique_dependencies = HashSet::new();
             for dependency in &candidate.depends_on {
+                if !unique_dependencies.insert(dependency) {
+                    return Err(ManifestError::DuplicateDependency {
+                        candidate: candidate.id.clone(),
+                        dependency: dependency.clone(),
+                    });
+                }
                 if dependency == &candidate.id {
                     return Err(ManifestError::SelfDependency(candidate.id.clone()));
                 }
@@ -172,4 +194,31 @@ impl Manifest {
         refs.sort_by(|a, b| (&a.repository, a.pull_request).cmp(&(&b.repository, b.pull_request)));
         refs
     }
+}
+
+fn safe_slug(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value.as_bytes()[0].is_ascii_alphanumeric()
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+        && !value.contains("..")
+        && !value.ends_with('.')
+        && !value.ends_with(".lock")
+}
+
+fn safe_branch_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 255
+        && !value.starts_with('/')
+        && !value.ends_with('/')
+        && !value.contains("//")
+        && !value.contains("..")
+        && !value.contains("@{")
+        && value.split('/').all(|part| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && !part.ends_with('.')
+                && !part.ends_with(".lock")
+                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+        })
 }
