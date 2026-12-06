@@ -1,9 +1,9 @@
-use atto_integration::{plan_batches, Manifest};
+use atto_integration::{github::GitHubClient, plan_batches, sqlite::SqliteLedger, Manifest};
 use clap::{Parser, Subcommand};
 use std::{fs, path::PathBuf, process::ExitCode};
 
 #[derive(Debug, Parser)]
-#[command(name = "atto-integration", version, about = "AttoLang trunk-based integration queue planner")]
+#[command(name = "atto-integration", version, about = "AttoLang trunk-based integration queue coordinator")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -18,6 +18,37 @@ enum Command {
         manifest: PathBuf,
         #[arg(long, default_value_t = 5)]
         batch_size: usize,
+    },
+    /// Read open PRs from one or more repositories and write frozen queue metadata.
+    GithubDiscover {
+        /// Comma-separated owner/repository names.
+        #[arg(long)]
+        repos: String,
+        #[arg(long, default_value = "queue-snapshot.json")]
+        out: PathBuf,
+    },
+    /// Collect actual GitHub Actions job/step evidence for one exact commit SHA.
+    GithubEvidence {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        sha: String,
+        #[arg(long, default_value = ".atto-integration/evidence.sqlite")]
+        db: PathBuf,
+    },
+    /// Evaluate the local SQLite evidence gate for required check names.
+    Gate {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        sha: String,
+        /// Comma-separated exact job names, formatted as workflow/job.
+        #[arg(long)]
+        checks: String,
+        #[arg(long, default_value = ".atto-integration/evidence.sqlite")]
+        db: PathBuf,
+        #[arg(long, default_value_t = false)]
+        allow_waivers: bool,
     },
 }
 
@@ -42,11 +73,57 @@ fn run() -> Result<(), String> {
             println!("Integration plan: {}", plan.batch_id);
             for (index, batch) in plan.batches.iter().enumerate() {
                 println!("Batch {}:", index + 1);
-                for id in batch {
-                    println!("  - {id}");
-                }
+                for id in batch { println!("  - {id}"); }
             }
             println!("Note: planning does not qualify or promote a candidate.");
+        }
+        Command::GithubDiscover { repos, out } => {
+            let repositories: Vec<String> = repos.split(',').map(str::trim)
+                .filter(|s| !s.is_empty()).map(str::to_string).collect();
+            if repositories.is_empty() { return Err("--repos must contain at least one owner/name".into()); }
+            let client = GitHubClient::from_env()?;
+            let mut snapshots = Vec::new();
+            for repository in &repositories {
+                let found = client.list_open_pull_requests(repository)?;
+                println!("{repository}: {} open PR(s)", found.len());
+                snapshots.extend(found);
+            }
+            let json = serde_json::to_string_pretty(&snapshots).map_err(|e| e.to_string())?;
+            if let Some(parent) = out.parent() {
+                if !parent.as_os_str().is_empty() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+            }
+            fs::write(&out, json).map_err(|e| format!("write {}: {e}", out.display()))?;
+            println!("Wrote {} frozen PR snapshots to {}", snapshots.len(), out.display());
+        }
+        Command::GithubEvidence { repo, sha, db } => {
+            let client = GitHubClient::from_env()?;
+            let receipts = client.collect_workflow_receipts(&repo, &sha)?;
+            let mut ledger = SqliteLedger::open(&db)?;
+            ledger.append_many(&receipts)?;
+            let pass = receipts.iter().filter(|r| r.outcome == atto_integration::EvidenceOutcome::Pass).count();
+            let not_executed = receipts.iter().filter(|r| r.outcome == atto_integration::EvidenceOutcome::NotExecuted).count();
+            let fail = receipts.iter().filter(|r| r.outcome == atto_integration::EvidenceOutcome::Fail).count();
+            println!("Recorded {} receipt(s) for {repo}@{sha}", receipts.len());
+            println!("PASS={pass} FAIL={fail} NOT_EXECUTED={not_executed}");
+            if receipts.is_empty() { println!("No exact-SHA workflow receipts found; required checks remain missing."); }
+        }
+        Command::Gate { repo, sha, checks, db, allow_waivers } => {
+            let expected_checks: Vec<String> = checks.split(',').map(str::trim)
+                .filter(|s| !s.is_empty()).map(str::to_string).collect();
+            if expected_checks.is_empty() { return Err("--checks must name at least one required job".into()); }
+            let ledger = SqliteLedger::open(&db)?;
+            let gate = atto_integration::PromotionGate {
+                repository: repo, candidate_sha: sha, expected_checks,
+                receipts: Vec::new(), allow_waivers
+            };
+            let decision = ledger.evaluate_gate(&gate)?;
+            for missing in &decision.missing_checks { println!("MISSING: {missing}"); }
+            for rejected in &decision.rejected_checks { println!("BLOCKED: {rejected}"); }
+            if decision.promotable {
+                println!("QUALIFIED: all requested exact-SHA checks have acceptable receipts.");
+            } else {
+                return Err("promotion blocked: required evidence is missing, stale, failed, or not executed".into());
+            }
         }
     }
     Ok(())
