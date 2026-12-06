@@ -50,6 +50,19 @@ enum Command {
         #[arg(long, default_value_t = false)]
         allow_waivers: bool,
     },
+    /// Open a promotion PR from an already-qualified, tested candidate ref.
+    OpenPromotion {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        candidate_ref: String,
+        #[arg(long, default_value = "main")]
+        base: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        body_file: PathBuf,
+    },
     /// Merge a promotion PR only after its exact candidate SHA passes the local evidence gate.
     /// This is a mutating operation and requires the explicit --execute flag.
     Promote {
@@ -152,6 +165,16 @@ fn run() -> Result<(), String> {
             let gate = make_gate(repo, sha, checks, allow_waivers)?;
             let ledger = SqliteLedger::open(&db)?;
             evaluate_and_print(&ledger, &gate)?;
+        }
+        Command::OpenPromotion { repo, candidate_ref, base, title, body_file } => {
+            let body = fs::read_to_string(&body_file)
+                .map_err(|e| format!("read {}: {e}", body_file.display()))?;
+            let client = GitHubClient::from_env()?;
+            let created = client.create_promotion_pull_request(&repo, &candidate_ref, &base, &title, &body)?;
+            let number = created.get("number").and_then(serde_json::Value::as_u64)
+                .ok_or("GitHub response did not contain PR number")?;
+            let url = created.get("html_url").and_then(serde_json::Value::as_str).unwrap_or("");
+            println!("OPENED: {repo} PR #{number} {url}");
         }
         Command::Promote { repo, pr, sha, checks, db, allow_waivers, execute } => {
             let gate = make_gate(repo.clone(), sha.clone(), checks, allow_waivers)?;
