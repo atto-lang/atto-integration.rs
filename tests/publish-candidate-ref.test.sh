@@ -35,10 +35,16 @@ if "$script" "$tmp/work" origin integration/candidate-test "$other" "$base" >"$t
 fi
 grep -q "refusing to overwrite" "$tmp/negative.log"
 
-if "$script" "$tmp/work" origin integration/candidate-../main "$other" "$base" >"$tmp/invalid.log" 2>&1; then
-  echo "ERROR: unsafe candidate ref was accepted" >&2
+for invalid_ref in integration/candidate-../main integration/candidate-name.lock integration/candidate-name/.hidden; do
+  if "$script" "$tmp/work" origin "$invalid_ref" "$other" "$base" >"$tmp/invalid.log" 2>&1; then
+    echo "ERROR: unsafe candidate ref was accepted: $invalid_ref" >&2
+    exit 1
+  fi
+done
+if "$script" "$tmp/work" --upload-pack origin integration/candidate-injection "$other" "$base" >"$tmp/remote.log" 2>&1; then
+  echo "ERROR: option-like remote was accepted" >&2
   exit 1
 fi
-grep -q "candidate ref must match" "$tmp/invalid.log"
+grep -q "remote must be a configured remote name" "$tmp/remote.log"
 
 echo "PASS: create, idempotent publish, immutable-ref negative, unsafe-ref negative"
