@@ -148,6 +148,9 @@ fn read_manifest(path: &PathBuf) -> Result<Manifest, String> {
 
 
 fn make_gate(repo: String, sha: String, checks: String, allow_waivers: bool) -> Result<atto_integration::PromotionGate, String> {
+    if allow_waivers {
+        return Err("unsigned waivers are disabled; promotion requires all checks to PASS".into());
+    }
     let expected_checks: Vec<String> = checks.split(',').map(str::trim)
         .filter(|s| !s.is_empty()).map(str::to_string).collect();
     if expected_checks.is_empty() { return Err("--checks must name at least one required job".into()); }

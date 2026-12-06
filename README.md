@@ -51,7 +51,7 @@ atto-integration github-evidence --repo atto-lang/atto-source.rs --sha <candidat
 atto-integration gate --repo atto-lang/atto-source.rs --sha <candidate-sha> --checks 'CI/Rust checks'
 # Build candidate from exact source commit SHAs in an isolated worktree.
 scripts/build-candidate.sh ../atto-source.rs <base-sha> <pr-head-sha>
-# Publish a locally built candidate commit as a new immutable branch (never force-pushes).
+# Publish a locally built candidate commit using a create-only lease; existing refs are never overwritten.
 scripts/publish-candidate-ref.sh ../atto-source.rs origin integration/candidate-123 <candidate-sha> <base-sha>
 # Open a promotion PR from that ref, after independent candidate qualification.
 atto-integration open-promotion --repo atto-lang/atto-source.rs --candidate-ref integration/candidate-123 --sha <candidate-sha> --base main --checks 'CI/Rust checks' --db .atto-integration/evidence.sqlite --title 'Promote qualified candidate' --body-file promotion.md

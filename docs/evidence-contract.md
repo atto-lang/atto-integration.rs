@@ -22,9 +22,9 @@ A branch name, PR number, latest workflow status, or green badge without exact S
 | `FAIL` | Required check executed and failed | No |
 | `NOT_EXECUTED` | No valid execution receipt (zero steps, no runner, skipped, cancelled, unavailable minutes, missing workflow, or absent exact-head run) | No |
 | `STALE` | Result refers to an old head, base, candidate, or incompatible toolchain | No |
-| `WAIVED` | Explicitly authorized, documented exception with owner, reason, scope, expiry, and compensating controls | Only after separate waiver authorization is verified |
+| `WAIVED` | Explicitly authorized, documented exception with owner, reason, scope, expiry, and compensating controls | Currently blocked; no waiver can open the gate |
 
-Never normalize `NOT_EXECUTED`, `STALE`, or an empty job list to pass.
+Never normalize `NOT_EXECUTED`, `STALE`, or an empty job list to pass. The legacy `--allow-waivers` CLI switch is rejected; structured waiver authorization is not implemented and no unsigned waiver can satisfy a gate.
 
 ## 3. Minimum qualification
 
@@ -62,3 +62,8 @@ Promotion requires:
 - no unexpired blocker or unapproved waiver.
 
 The promotion record must include the resulting commit SHA. If GitHub reports a successful merge but the resulting SHA cannot be verified, the promotion is incomplete from the ledger's perspective.
+
+
+## Batch limits
+
+The planner accepts batches of 1–15 candidates. The default is five. Larger integration campaigns must be split into smaller dependency-respecting batches; the cap is enforced in Rust as well as documented in configuration.
