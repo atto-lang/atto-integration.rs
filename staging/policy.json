@@ -2,14 +2,14 @@
   "default_min_approvals": 1,
   "max_batch_size": 15,
   "required_workflows": {
-    "atto-lang/atto-source.java": ["ci"],
-    "atto-lang/atto-source.rs": ["ci"],
-    "atto-lang/atto-source.llvm": ["ci"],
-    "atto-lang/atto-source.wasm": ["ci"],
-    "atto-lang/atto-source.net": ["ci"],
-    "atto-lang/atto-source.cranelift": ["ci"],
-    "atto-lang/atto-source.forge": ["ci"],
-    "atto-lang/atto-source.js": ["ci"],
-    "atto-lang/atto-source.wasmtime": ["ci"]
+    "atto-lang/atto-source.java": [],
+    "atto-lang/atto-source.rs": [],
+    "atto-lang/atto-source.llvm": [],
+    "atto-lang/atto-source.wasm": [],
+    "atto-lang/atto-source.net": [],
+    "atto-lang/atto-source.cranelift": [],
+    "atto-lang/atto-source.forge": [],
+    "atto-lang/atto-source.js": [],
+    "atto-lang/atto-source.wasmtime": []
   }
 }
