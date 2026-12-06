@@ -1,0 +1,4 @@
+repository = "atto-lang/atto-source.java"
+backend = "java"
+qualification_profile = "compiler-backend"
+required = true

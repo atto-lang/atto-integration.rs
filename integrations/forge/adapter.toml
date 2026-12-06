@@ -1,0 +1,4 @@
+repository = "atto-lang/atto-source.forge"
+backend = "forge"
+qualification_profile = "compiler-backend"
+required = true

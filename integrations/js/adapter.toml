@@ -1,0 +1,4 @@
+repository = "atto-lang/atto-source.js"
+backend = "js"
+qualification_profile = "compiler-backend"
+required = true

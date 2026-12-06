@@ -1,0 +1,13 @@
+[package]
+name = "atto-integration"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[[bin]]
+name = "atto-integration"
+path = "src/main.rs"
+[dependencies]
+atto-integration-core = { path = "../atto-integration-core" }
+integration-engine = { path = "../integration-engine" }
+stack-planner = { path = "../stack-planner" }
+serde_json.workspace = true

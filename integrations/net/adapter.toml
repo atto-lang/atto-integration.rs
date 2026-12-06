@@ -1,0 +1,4 @@
+repository = "atto-lang/atto-source.net"
+backend = "net"
+qualification_profile = "native-aot-backend"
+required = true

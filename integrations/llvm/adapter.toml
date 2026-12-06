@@ -1,0 +1,4 @@
+repository = "atto-lang/atto-source.llvm"
+backend = "llvm"
+qualification_profile = "native-backend"
+required = true
