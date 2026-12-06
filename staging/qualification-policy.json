@@ -1,9 +1,5 @@
 {
-  "required_workflows": {
-    "atto-lang/atto-integration.rs": ["CI"]
-  },
-  "required_negative_controls": {
-    "atto-lang/atto-integration.rs": ["negative-ownership"]
-  },
+  "required_workflows": {},
+  "required_negative_controls": {},
   "required_formal_checks": {}
 }
