@@ -10,5 +10,5 @@
     "atto-lang/atto-source.js",
     "atto-lang/atto-source.wasmtime"
   ],
-  "max_pull_requests_per_repository": 25
+  "max_pull_requests_per_repository": 1000
 }
