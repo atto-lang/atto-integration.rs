@@ -1,6 +1,6 @@
 //! SQLite-backed append-only evidence store.
 
-use crate::evidence::{CheckReceipt, EvidenceOutcome, EvidenceStore as _, PromotionGate};
+use crate::evidence::{CheckReceipt, EvidenceOutcome, PromotionGate};
 use rusqlite::{params, Connection};
 use std::path::Path;
 
