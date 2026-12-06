@@ -128,7 +128,8 @@ fn materialize(repo:&Path,manifest:&Manifest,index:usize)->Result<Receipt,Box<dy
  let batch=batch_for(manifest,index)?;validate_dependency_order(manifest,&batch.repository,index)?;
  ensure_clean(repo)?;ensure_safe_git_config(repo)?;
  let origin=txt(repo,["remote","get-url","origin"])?;
- let expected_origin=batch.repository.to_ascii_lowercase();\n if normalize_origin(&origin).as_deref()!=Some(expected_origin.as_str()){return Err(err(format!("origin {} is not the expected GitHub repository {}",origin,batch.repository)));}
+ let expected_origin=batch.repository.to_ascii_lowercase();
+ if normalize_origin(&origin).as_deref()!=Some(expected_origin.as_str()){return Err(err(format!("origin {} is not the expected GitHub repository {}",origin,batch.repository)));}
  let checkout=txt(repo,["rev-parse","HEAD"])?;if checkout!=batch.base_sha{return Err(err("checkout HEAD differs from manifest base SHA"));}
  let batches=manifest.body.batches.iter().filter(|b|b.repository==batch.repository&&b.index<=index).collect::<Vec<_>>();
  if batches.last().map(|b|b.index)!=Some(index){return Err(err("selected batch missing from cumulative plan"));}
