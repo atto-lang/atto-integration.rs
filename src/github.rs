@@ -173,14 +173,14 @@ impl GitHubClient {
                     step.get("status").and_then(Value::as_str) == Some("completed")
                         && step.get("conclusion").and_then(Value::as_str) != Some("skipped")
                 }).count() as u32;
+                // GitHub's REST step schema exposes status/conclusion, not
+                // the workflow-expression-only "outcome" field.
                 let all_steps_success = !steps.is_empty() && steps.iter().all(|step| {
                     step.get("status").and_then(Value::as_str) == Some("completed")
                         && step.get("conclusion").and_then(Value::as_str) == Some("success")
-                        && step.get("outcome").and_then(Value::as_str) == Some("success")
                 });
                 let has_failed_step = steps.iter().any(|step| {
-                    step.get("outcome").and_then(Value::as_str) == Some("failure")
-                        || step.get("conclusion").and_then(Value::as_str) == Some("failure")
+                    step.get("conclusion").and_then(Value::as_str) == Some("failure")
                 });
                 // A running job is omitted; skipped, missing, neutral, or
                 // continue-on-error steps cannot be promoted as successful.
@@ -489,6 +489,17 @@ mod tests {
         assert_eq!(classify_job_evidence(Some("success"), 1, 2, false, false), Some(EvidenceOutcome::NotExecuted));
         assert_eq!(classify_job_evidence(Some("success"), 2, 2, true, false), Some(EvidenceOutcome::Pass));
         assert_eq!(classify_job_evidence(Some("success"), 2, 2, false, true), Some(EvidenceOutcome::Fail));
+
+        // REST step payloads have status and conclusion; they do not include
+        // the expression-context "outcome" property.
+        let rest_steps = serde_json::json!([
+            {"status":"completed","conclusion":"success"},
+            {"status":"completed","conclusion":"success"}
+        ]);
+        let all_success = rest_steps.as_array().unwrap().iter().all(|step|
+            step.get("status").and_then(Value::as_str) == Some("completed")
+                && step.get("conclusion").and_then(Value::as_str) == Some("success"));
+        assert!(all_success);
         assert_eq!(classify_job_evidence(Some("cancelled"), 1, 1, false, false), Some(EvidenceOutcome::Fail));
     }
 }
