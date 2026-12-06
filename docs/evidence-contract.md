@@ -22,7 +22,7 @@ A branch name, PR number, latest workflow status, or green badge without exact S
 | `FAIL` | Required check executed and failed | No |
 | `NOT_EXECUTED` | No valid execution receipt (zero steps, no runner, skipped, cancelled, unavailable minutes, missing workflow, or absent exact-head run) | No |
 | `STALE` | Result refers to an old head, base, candidate, or incompatible toolchain | No |
-| `WAIVED` | Authorized, documented exception with owner, reason, scope, expiry, and compensating controls | Only where policy explicitly allows |
+| `WAIVED` | Explicitly authorized, documented exception with owner, reason, scope, expiry, and compensating controls | Only after separate waiver authorization is verified |
 
 Never normalize `NOT_EXECUTED`, `STALE`, or an empty job list to pass.
 
