@@ -52,8 +52,8 @@ fn valid_sha(s:&str)->bool{(s.len()==40||s.len()==64)&&s.bytes().all(|b|b.is_asc
 fn valid_repo(s:&str)->bool{s.split('/').count()==2&&s.split('/').all(|p|!p.is_empty()&&p.chars().all(|c|c.is_ascii_alphanumeric()||matches!(c,'-'|'_'|'.')))}
 fn select_latest<'a,T,F>(items:&'a[T],name:&str,select:F)->Option<&'a T>
 where F:Fn(&'a T)->(&'a str,u64){
- items.iter().filter(|item|select(item).0==name).max_by(|a,b|{
-  let(ta,ia)=select(a);let(tb,ib)=select(b);ta.cmp(tb).then(ia.cmp(&ib))
+ items.iter().filter(|item|select(*item).0==name).max_by(|a,b|{
+  let(ta,ia)=select(*a);let(tb,ib)=select(*b);ta.cmp(tb).then(ia.cmp(&ib))
  })
 }
 fn validate(candidate:&CandidateReceipt,evidence:&QualificationEvidence,policy:&Policy)->QualificationReport{
