@@ -108,7 +108,7 @@ impl GitHubClient {
                     latest_by_reviewer.insert(reviewer, state);
                 }
             }
-            let approved = latest_by_reviewer.values().any(|state| state == "APPROVED");
+            let approved = latest_by_reviewer.values().any(|state| state == "APPROVED")\n                && !latest_by_reviewer.values().any(|state| state == "CHANGES_REQUESTED");
             snapshots.push(PullRequestSnapshot {
                 repository: repository.to_string(),
                 number,
@@ -143,16 +143,18 @@ impl GitHubClient {
                 let job_name = job.get("name").and_then(Value::as_str).unwrap_or("unnamed-job");
                 let check_name = format!("{workflow}/{job_name}");
                 let steps = job.get("steps").and_then(Value::as_array).cloned().unwrap_or_default();
-                let executed = steps.iter().filter(|step| {
-                    step.get("status").and_then(Value::as_str).map(|s| s != "queued").unwrap_or(false)
-                }).count() as u32;
                 let conclusion = job.get("conclusion").and_then(Value::as_str).unwrap_or("");
+                // In-progress jobs are deliberately omitted: partial execution
+                // is not a final receipt and will remain missing at the gate.
+                if conclusion.is_empty() { continue; }
+                let executed = steps.iter().filter(|step| {
+                    step.get("status").and_then(Value::as_str) == Some("completed")
+                        && step.get("conclusion").and_then(Value::as_str) != Some("skipped")
+                }).count() as u32;
                 let outcome = if executed == 0 {
                     EvidenceOutcome::NotExecuted
                 } else if conclusion == "success" {
                     EvidenceOutcome::Pass
-                } else if conclusion.is_empty() {
-                    EvidenceOutcome::NotExecuted
                 } else {
                     EvidenceOutcome::Fail
                 };
