@@ -71,6 +71,8 @@ enum Command {
         pr: u64,
         #[arg(long)]
         sha: String,
+        #[arg(long, default_value = "main")]
+        base: String,
         #[arg(long)]
         checks: String,
         #[arg(long, default_value = ".atto-integration/evidence.sqlite")]
@@ -215,7 +217,7 @@ fn run() -> Result<(), String> {
             let url = created.get("html_url").and_then(serde_json::Value::as_str).unwrap_or("");
             println!("OPENED: {repo} PR #{number} {url}");
         }
-        Command::Enqueue { repo, pr, sha, checks, db, allow_waivers, execute } => {
+        Command::Enqueue { repo, pr, sha, base, checks, db, allow_waivers, execute } => {
             let gate = make_gate(repo.clone(), sha.clone(), checks, allow_waivers)?;
             let ledger = SqliteLedger::open(&db)?;
             evaluate_and_print(&ledger, &gate)?;
@@ -224,7 +226,7 @@ fn run() -> Result<(), String> {
                 return Ok(());
             }
             let client = GitHubClient::from_env()?;
-            let result = client.enqueue_pull_request(&repo, pr, &sha)?;
+            let result = client.enqueue_pull_request(&repo, pr, &sha, &base)?;
             let status = result.get("status").and_then(serde_json::Value::as_str).unwrap_or("unknown");
             let request_id = result.pointer("/details/uuid").and_then(serde_json::Value::as_str).unwrap_or("");
             println!("MERGE_QUEUE: status={status} request_id={request_id}");
