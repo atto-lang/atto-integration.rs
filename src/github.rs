@@ -342,16 +342,15 @@ fn valid_candidate_ref(candidate_ref: &str) -> bool {
 }
 
 
-fn extract_collection(value: &Value) -> Option<&Vec<Value>> {
+fn extract_collection(value: &Value) -> Option<&[Value]> {
     if let Some(items) = value.as_array() {
         // A bare array is used by pull-request reviews and pull-request lists.
-        return Some(unsafe { &*(items as *const Vec<Value>) });
+        return Some(items.as_slice());
     }
     ["workflow_runs", "jobs", "reviews", "artifacts", "items"]
         .iter()
-        .find_map(|key| value.get(*key).and_then(Value::as_array))
+        .find_map(|key| value.get(*key).and_then(Value::as_array).map(Vec::as_slice))
 }
-
 fn validate_repository(repository: &str) -> Result<(), String> {
     let parts: Vec<_> = repository.split('/').collect();
     let safe = |part: &str| {
