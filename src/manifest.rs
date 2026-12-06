@@ -134,7 +134,7 @@ impl Manifest {
                 if !ids.contains(dependency) {
                     return Err(ManifestError::UnknownDependency {
                         candidate: candidate.id.clone(),
-                        dependency: dependency.clone(),
+                        dependency: dependency.to_string(),
                     });
                 }
             }
