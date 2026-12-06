@@ -28,6 +28,8 @@ jobs:
         run: bash -n scripts/build-candidate.sh
       - name: Candidate publication shell syntax
         run: bash -n scripts/publish-candidate-ref.sh
+      - name: Candidate publication integration tests
+        run: bash tests/publish-candidate-ref.test.sh
       - name: Format
         run: cargo fmt --all -- --check
       - name: Lint
