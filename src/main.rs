@@ -1,6 +1,6 @@
 use atto_integration::{github::GitHubClient, plan_batches, sqlite::SqliteLedger, Manifest};
 use clap::{Parser, Subcommand};
-use std::{fs, path::PathBuf, process::ExitCode};
+use std::{fs, path::{Path, PathBuf}, process::ExitCode};
 
 #[derive(Debug, Parser)]
 #[command(name = "atto-integration", version, about = "AttoLang trunk-based integration queue coordinator")]
@@ -139,7 +139,7 @@ enum Command {
     },
 }
 
-fn read_manifest(path: &PathBuf) -> Result<Manifest, String> {
+fn read_manifest(path: &Path) -> Result<Manifest, String> {
     let contents = fs::read_to_string(path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
     serde_json::from_str(&contents)
