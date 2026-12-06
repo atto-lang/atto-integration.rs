@@ -50,6 +50,24 @@ enum Command {
         #[arg(long, default_value_t = false)]
         allow_waivers: bool,
     },
+    /// Merge a promotion PR only after its exact candidate SHA passes the local evidence gate.
+    /// This is a mutating operation and requires the explicit --execute flag.
+    Promote {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        pr: u64,
+        #[arg(long)]
+        sha: String,
+        #[arg(long)]
+        checks: String,
+        #[arg(long, default_value = ".atto-integration/evidence.sqlite")]
+        db: PathBuf,
+        #[arg(long, default_value_t = false)]
+        allow_waivers: bool,
+        #[arg(long, default_value_t = false)]
+        execute: bool,
+    },
 }
 
 fn read_manifest(path: &PathBuf) -> Result<Manifest, String> {
@@ -57,6 +75,29 @@ fn read_manifest(path: &PathBuf) -> Result<Manifest, String> {
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
     serde_json::from_str(&contents)
         .map_err(|error| format!("invalid JSON manifest {}: {error}", path.display()))
+}
+
+
+fn make_gate(repo: String, sha: String, checks: String, allow_waivers: bool) -> Result<atto_integration::PromotionGate, String> {
+    let expected_checks: Vec<String> = checks.split(',').map(str::trim)
+        .filter(|s| !s.is_empty()).map(str::to_string).collect();
+    if expected_checks.is_empty() { return Err("--checks must name at least one required job".into()); }
+    Ok(atto_integration::PromotionGate {
+        repository: repo, candidate_sha: sha, expected_checks,
+        receipts: Vec::new(), allow_waivers
+    })
+}
+
+fn evaluate_and_print(ledger: &SqliteLedger, gate: &atto_integration::PromotionGate) -> Result<(), String> {
+    let decision = ledger.evaluate_gate(gate)?;
+    for missing in &decision.missing_checks { println!("MISSING: {missing}"); }
+    for rejected in &decision.rejected_checks { println!("BLOCKED: {rejected}"); }
+    if decision.promotable {
+        println!("QUALIFIED: all requested exact-SHA checks have acceptable receipts.");
+        Ok(())
+    } else {
+        Err("promotion blocked: required evidence is missing, stale, failed, or not executed".into())
+    }
 }
 
 fn run() -> Result<(), String> {
@@ -108,22 +149,25 @@ fn run() -> Result<(), String> {
             if receipts.is_empty() { println!("No exact-SHA workflow receipts found; required checks remain missing."); }
         }
         Command::Gate { repo, sha, checks, db, allow_waivers } => {
-            let expected_checks: Vec<String> = checks.split(',').map(str::trim)
-                .filter(|s| !s.is_empty()).map(str::to_string).collect();
-            if expected_checks.is_empty() { return Err("--checks must name at least one required job".into()); }
+            let gate = make_gate(repo, sha, checks, allow_waivers)?;
             let ledger = SqliteLedger::open(&db)?;
-            let gate = atto_integration::PromotionGate {
-                repository: repo, candidate_sha: sha, expected_checks,
-                receipts: Vec::new(), allow_waivers
-            };
-            let decision = ledger.evaluate_gate(&gate)?;
-            for missing in &decision.missing_checks { println!("MISSING: {missing}"); }
-            for rejected in &decision.rejected_checks { println!("BLOCKED: {rejected}"); }
-            if decision.promotable {
-                println!("QUALIFIED: all requested exact-SHA checks have acceptable receipts.");
-            } else {
-                return Err("promotion blocked: required evidence is missing, stale, failed, or not executed".into());
+            evaluate_and_print(&ledger, &gate)?;
+        }
+        Command::Promote { repo, pr, sha, checks, db, allow_waivers, execute } => {
+            let gate = make_gate(repo.clone(), sha.clone(), checks, allow_waivers)?;
+            let ledger = SqliteLedger::open(&db)?;
+            evaluate_and_print(&ledger, &gate)?;
+            if !execute {
+                println!("DRY RUN: evidence gate passed; re-run with --execute to request GitHub merge.");
+                return Ok(());
             }
+            let client = GitHubClient::from_env()?;
+            let result = client.merge_promotion_pull_request(&repo, pr, &sha)?;
+            if result.get("merged").and_then(serde_json::Value::as_bool) != Some(true) {
+                return Err(format!("GitHub did not confirm merge: {}", result));
+            }
+            let merge_sha = result.get("sha").and_then(serde_json::Value::as_str).unwrap_or("unknown");
+            println!("PROMOTED: {repo} PR #{pr}; resulting merge SHA {merge_sha}");
         }
     }
     Ok(())
