@@ -10,7 +10,9 @@ cargo run -p staging-qualification -- \
   staging/qualification-report.json
 ```
 
-The gate binds evidence to the exact candidate commit SHA, candidate tree SHA, and source manifest digest. Policies are repository-specific; workflow names must exactly match the GitHub Actions workflow display names configured and inspected for that repository. The sample policy only illustrates this repository's `CI` workflow and is not asserted as the right policy for every compiler backend.
+The gate binds evidence to the exact candidate commit SHA, candidate tree SHA, and source manifest digest. Policies are repository-specific; workflow names must exactly match verified GitHub Actions workflow display names and required check policy.
+
+**The checked-in qualification policy is deliberately empty.** It cannot qualify any candidate until an operator adds the verified required workflows and negative-control suite names per repository. The example is a fail-closed template, not a claim that a particular generic check name is authoritative.
 
 For each required workflow, the gate selects the latest evidence record by created-at timestamp and run ID, then requires exact candidate-head equality, a completed successful conclusion, a non-empty job set, and every job completed successfully with nonzero executed steps. A newer queued or failed run cannot be hidden by an older successful run.
 
