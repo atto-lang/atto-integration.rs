@@ -14,7 +14,7 @@ printf 'base\n' > "$tmp/repo/value.txt"
 git -C "$tmp/repo" add value.txt
 git -C "$tmp/repo" commit -m base >/dev/null
 base=$(git -C "$tmp/repo" rev-parse HEAD)
-git branch -M main
+git -C "$tmp/repo" branch -M main
 
 git -C "$tmp/repo" checkout -b feature-a >/dev/null
 printf 'feature-a\n' > "$tmp/repo/value.txt"
