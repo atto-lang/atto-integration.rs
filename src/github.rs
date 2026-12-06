@@ -224,6 +224,14 @@ impl GitHubClient {
         })))
     }
 
+
+    /// Query the current PR state after an async merge-queue request.
+    /// Unlike the async request UUID, this reflects the eventual merged state.
+    pub fn pull_request_status(&self, repository: &str, pr_number: u64) -> Result<Value, String> {
+        validate_repository(repository)?;
+        self.request_json(Method::GET, &format!("/repos/{repository}/pulls/{pr_number}"), None)
+    }
+
     /// Read the result of an asynchronous merge/queue request by its UUID.
     pub fn get_async_merge_result(
         &self, repository: &str, pr_number: u64, request_id: &str
