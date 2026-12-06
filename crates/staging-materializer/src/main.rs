@@ -69,7 +69,7 @@ fn materialize(repo:&Path,m:&Manifest,index:usize)->Result<Receipt,Box<dyn Error
   if batch.base_sha!=b.base_sha{return Err(err("repository batches do not share one base SHA"));}
   for c in &batch.candidates{
    if c.repository!=b.repository||c.base_sha!=b.base_sha{return Err(err("candidate does not match repository/base"));}
-   if all_candidates.iter().any(|x:&Candidate|x.pull_request==c.pull_request){return Err(err("duplicate PR across batches"));}
+   if !seen_prs.insert(c.pull_request){return Err(err("duplicate PR across batches"));}
    let r=fetch_pr(repo,c.pull_request,&m.manifest_sha256)?;
    let h=txt(repo,["rev-parse",format!("{r}^{{commit}}").as_str()])?;
    if h!=c.head_sha{return Err(err(format!("PR #{} fetched head differs from manifest",c.pull_request)));}
