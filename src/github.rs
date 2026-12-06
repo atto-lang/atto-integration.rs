@@ -173,7 +173,8 @@ impl GitHubClient {
         &self, repository: &str, candidate_ref: &str, base: &str, title: &str, body: &str
     ) -> Result<Value, String> {
         validate_repository(repository)?;
-        if candidate_ref.trim().is_empty() || base.trim().is_empty() { return Err("candidate ref and base must be non-empty".into()); }
+        if !valid_candidate_ref(candidate_ref) { return Err("candidate ref must match integration/candidate-NAME".into()); }
+        validate_branch_name(base)?;
         self.request_json(Method::POST, &format!("/repos/{repository}/pulls"), Some(serde_json::json!({
             "head": candidate_ref, "base": base, "title": title, "body": body, "draft": false
         })))
@@ -196,6 +197,8 @@ impl GitHubClient {
         if actual_head != expected_head_sha {
             return Err(format!("PR head moved: expected {expected_head_sha}, found {actual_head}"));
         }
+        let base = pr.pointer("/base/ref").and_then(Value::as_str).unwrap_or("");
+        validate_branch_name(base)?;
         self.request_json(Method::PUT, &format!("/repos/{repository}/pulls/{pr_number}/merge-async"), Some(serde_json::json!({
             "sha": expected_head_sha,
             "merge_action": "merge_queue",
@@ -208,7 +211,7 @@ impl GitHubClient {
         &self, repository: &str, pr_number: u64, request_id: &str
     ) -> Result<Value, String> {
         validate_repository(repository)?;
-        if request_id.trim().is_empty() { return Err("async merge request ID must be non-empty".into()); }
+        validate_request_id(request_id)?;
         self.request_json(
             Method::GET,
             &format!("/repos/{repository}/pulls/{pr_number}/merge-async/{request_id}"),
@@ -322,10 +325,37 @@ fn valid_candidate_ref(candidate_ref: &str) -> bool {
 
 fn validate_repository(repository: &str) -> Result<(), String> {
     let parts: Vec<_> = repository.split('/').collect();
-    if parts.len() != 2 || parts.iter().any(|p| p.is_empty() || p.contains(char::is_whitespace)) {
-        return Err("repository must be owner/name".into());
+    let safe = |part: &str| {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+    };
+    if parts.len() != 2 || !safe(parts[0]) || !safe(parts[1]) {
+        return Err("repository must be a safe owner/name identifier".into());
     }
     Ok(())
+}
+
+fn validate_branch_name(branch: &str) -> Result<(), String> {
+    if branch.is_empty() || branch.len() > 255
+        || branch.starts_with('/') || branch.ends_with('/')
+        || branch.contains("..") || branch.contains("//")
+        || branch.ends_with('.') || branch.contains("@{")
+        || branch.bytes().any(|b| b.is_ascii_control() || b == b' ' || b == b'~' || b == b'^' || b == b':' || b == b'?' || b == b'*' || b == b'[' || b == b'\\\\' )
+    {
+        return Err("invalid Git branch name".into());
+    }
+    Ok(())
+}
+
+fn validate_request_id(request_id: &str) -> Result<(), String> {
+    let valid = request_id.len() == 36
+        && request_id.bytes().enumerate().all(|(i, b)| {
+            if [8, 13, 18, 23].contains(&i) { b == b'-' }
+            else { b.is_ascii_hexdigit() }
+        });
+    if valid { Ok(()) } else { Err("request_id must be a UUID".into()) }
 }
 fn validate_sha(sha: &str) -> Result<(), String> {
     if sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()) { Ok(()) }
