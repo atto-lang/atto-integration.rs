@@ -100,8 +100,8 @@ enum Command {
         #[arg(long, default_value_t = false)]
         execute: bool,
     },
-    /// Merge a promotion PR only after its exact candidate SHA passes the local evidence gate.
-    /// This is a mutating operation and requires the explicit --execute flag.
+    /// Direct REST merge fallback. Prefer enqueue for branches with a merge queue.
+    /// Requires exact-SHA evidence and the explicit --execute flag.
     Promote {
         #[arg(long)]
         repo: String,
