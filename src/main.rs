@@ -56,8 +56,16 @@ enum Command {
         repo: String,
         #[arg(long)]
         candidate_ref: String,
+        #[arg(long)]
+        sha: String,
         #[arg(long, default_value = "main")]
         base: String,
+        #[arg(long)]
+        checks: String,
+        #[arg(long, default_value = ".atto-integration/evidence.sqlite")]
+        db: PathBuf,
+        #[arg(long, default_value_t = false)]
+        allow_waivers: bool,
         #[arg(long)]
         title: String,
         #[arg(long)]
@@ -214,11 +222,14 @@ fn run() -> Result<(), String> {
             let ledger = SqliteLedger::open(&db)?;
             evaluate_and_print(&ledger, &gate)?;
         }
-        Command::OpenPromotion { repo, candidate_ref, base, title, body_file } => {
+        Command::OpenPromotion { repo, candidate_ref, sha, base, checks, db, allow_waivers, title, body_file } => {
+            let gate = make_gate(repo.clone(), sha.clone(), checks, allow_waivers)?;
+            let ledger = SqliteLedger::open(&db)?;
+            evaluate_and_print(&ledger, &gate)?;
             let body = fs::read_to_string(&body_file)
                 .map_err(|e| format!("read {}: {e}", body_file.display()))?;
             let client = GitHubClient::from_env()?;
-            let created = client.create_promotion_pull_request(&repo, &candidate_ref, &base, &title, &body)?;
+            let created = client.create_promotion_pull_request(&repo, &candidate_ref, &sha, &base, &title, &body)?;
             let number = created.get("number").and_then(serde_json::Value::as_u64)
                 .ok_or("GitHub response did not contain PR number")?;
             let url = created.get("html_url").and_then(serde_json::Value::as_str).unwrap_or("");

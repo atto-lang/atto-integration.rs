@@ -167,12 +167,14 @@ impl GitHubClient {
                 let check_name = format!("{workflow}/{job_name}");
                 let steps = job.get("steps").and_then(Value::as_array).cloned().unwrap_or_default();
                 let conclusion = job.get("conclusion").and_then(Value::as_str);
+                let total_steps = steps.len() as u32;
                 let executed = steps.iter().filter(|step| {
                     step.get("status").and_then(Value::as_str) == Some("completed")
                         && step.get("conclusion").and_then(Value::as_str) != Some("skipped")
                 }).count() as u32;
-                // A running job is omitted; an empty final job is NOT_EXECUTED.
-                let Some(outcome) = classify_job_evidence(conclusion, executed) else { continue; };
+                // A running job is omitted; a final job with skipped/missing
+                // steps cannot establish that all of its checks actually ran.
+                let Some(outcome) = classify_job_evidence(conclusion, executed, total_steps) else { continue; };
                 receipts.push(receipt(repository, candidate_sha, &check_name, &run_id, outcome, executed));
             }
         }
@@ -182,14 +184,31 @@ impl GitHubClient {
     /// Open a promotion PR from an already-qualified candidate ref. This does
     /// not merge it; branch protection and merge queue remain authoritative.
     pub fn create_promotion_pull_request(
-        &self, repository: &str, candidate_ref: &str, base: &str, title: &str, body: &str
+        &self, repository: &str, candidate_ref: &str, expected_sha: &str,
+        base: &str, title: &str, body: &str
     ) -> Result<Value, String> {
         validate_repository(repository)?;
         if !valid_candidate_ref(candidate_ref) { return Err("candidate ref must match integration/candidate-NAME".into()); }
+        validate_sha(expected_sha)?;
         validate_branch_name(base)?;
-        self.request_json(Method::POST, &format!("/repos/{repository}/pulls"), Some(serde_json::json!({
+        let encoded_ref = candidate_ref.split('/').map(|s| urlencoding::encode(s).to_string()).collect::<Vec<_>>().join("/");
+        let ref_value = self.request_json(
+            Method::GET,
+            &format!("/repos/{repository}/git/ref/heads/{encoded_ref}"),
+            None
+        )?;
+        let actual_sha = ref_value.pointer("/object/sha").and_then(Value::as_str).unwrap_or("");
+        if actual_sha != expected_sha {
+            return Err(format!("candidate ref moved: expected {expected_sha}, found {actual_sha}"));
+        }
+        let created = self.request_json(Method::POST, &format!("/repos/{repository}/pulls"), Some(serde_json::json!({
             "head": candidate_ref, "base": base, "title": title, "body": body, "draft": false
-        })))
+        })))?;
+        let pr_head = created.pointer("/head/sha").and_then(Value::as_str).unwrap_or("");
+        if pr_head != expected_sha {
+            return Err(format!("promotion PR head differs from qualified candidate: expected {expected_sha}, found {pr_head}"));
+        }
+        Ok(created)
     }
 
 
@@ -287,6 +306,7 @@ impl GitHubClient {
     ) -> Result<Value, String> {
         validate_repository(repository)?;
         validate_sha(expected_head_sha)?;
+        validate_branch_name(expected_base)?;
         let pr = self.request_json(Method::GET, &format!("/repos/{repository}/pulls/{pr_number}"), None)?;
         let actual_head = pr.pointer("/head/sha").and_then(Value::as_str).unwrap_or("");
         let state = pr.get("state").and_then(Value::as_str).unwrap_or("");
@@ -330,9 +350,9 @@ fn receipt(repository: &str, sha: &str, check: &str, run_id: &str, outcome: Evid
     }
 }
 
-fn classify_job_evidence(conclusion: Option<&str>, executed_steps: u32) -> Option<EvidenceOutcome> {
+fn classify_job_evidence(conclusion: Option<&str>, executed_steps: u32, total_steps: u32) -> Option<EvidenceOutcome> {
     let conclusion = conclusion?;
-    if executed_steps == 0 {
+    if executed_steps == 0 || executed_steps != total_steps {
         Some(EvidenceOutcome::NotExecuted)
     } else if conclusion == "success" {
         Some(EvidenceOutcome::Pass)
@@ -446,9 +466,10 @@ mod tests {
     }
     #[test]
     fn in_progress_jobs_are_not_receipts() {
-        assert_eq!(classify_job_evidence(None, 0), None);
-        assert_eq!(classify_job_evidence(Some("success"), 0), Some(EvidenceOutcome::NotExecuted));
-        assert_eq!(classify_job_evidence(Some("success"), 2), Some(EvidenceOutcome::Pass));
-        assert_eq!(classify_job_evidence(Some("cancelled"), 1), Some(EvidenceOutcome::Fail));
+        assert_eq!(classify_job_evidence(None, 0, 0), None);
+        assert_eq!(classify_job_evidence(Some("success"), 0, 0), Some(EvidenceOutcome::NotExecuted));
+        assert_eq!(classify_job_evidence(Some("success"), 1, 2), Some(EvidenceOutcome::NotExecuted));
+        assert_eq!(classify_job_evidence(Some("success"), 2, 2), Some(EvidenceOutcome::Pass));
+        assert_eq!(classify_job_evidence(Some("cancelled"), 1, 1), Some(EvidenceOutcome::Fail));
     }
 }
