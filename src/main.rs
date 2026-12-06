@@ -63,6 +63,43 @@ enum Command {
         #[arg(long)]
         body_file: PathBuf,
     },
+    /// Enqueue an exact candidate PR head into GitHub's native merge queue after evidence qualification.
+    Enqueue {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        pr: u64,
+        #[arg(long)]
+        sha: String,
+        #[arg(long)]
+        checks: String,
+        #[arg(long, default_value = ".atto-integration/evidence.sqlite")]
+        db: PathBuf,
+        #[arg(long, default_value_t = false)]
+        allow_waivers: bool,
+        #[arg(long, default_value_t = false)]
+        execute: bool,
+    },
+    /// Read the current result of an asynchronous enqueue/merge request.
+    MergeResult {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        pr: u64,
+        #[arg(long)]
+        request_id: String,
+    },
+    /// Publish a candidate commit already present in the remote object database to a safe candidate ref.
+    PublishCandidate {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        candidate_ref: String,
+        #[arg(long)]
+        sha: String,
+        #[arg(long, default_value_t = false)]
+        execute: bool,
+    },
     /// Merge a promotion PR only after its exact candidate SHA passes the local evidence gate.
     /// This is a mutating operation and requires the explicit --execute flag.
     Promote {
@@ -177,6 +214,49 @@ fn run() -> Result<(), String> {
                 .ok_or("GitHub response did not contain PR number")?;
             let url = created.get("html_url").and_then(serde_json::Value::as_str).unwrap_or("");
             println!("OPENED: {repo} PR #{number} {url}");
+        }
+        Command::Enqueue { repo, pr, sha, checks, db, allow_waivers, execute } => {
+            let gate = make_gate(repo.clone(), sha.clone(), checks, allow_waivers)?;
+            let ledger = SqliteLedger::open(&db)?;
+            evaluate_and_print(&ledger, &gate)?;
+            if !execute {
+                println!("DRY RUN: evidence gate passed; re-run with --execute to enqueue this exact PR head.");
+                return Ok(());
+            }
+            let client = GitHubClient::from_env()?;
+            let result = client.enqueue_pull_request(&repo, pr, &sha)?;
+            let status = result.get("status").and_then(serde_json::Value::as_str).unwrap_or("unknown");
+            let request_id = result.pointer("/details/uuid").and_then(serde_json::Value::as_str).unwrap_or("");
+            println!("MERGE_QUEUE: status={status} request_id={request_id}");
+            if status == "merged" {
+                println!("Already merged; confirm the PR merge SHA independently.");
+            } else if status == "enqueued" {
+                println!("ENQUEUED: queued for GitHub's merge-group checks; not yet merged.");
+            } else if status == "pending" {
+                println!("PENDING: query merge-result with the returned request ID.");
+            } else if status == "failed" {
+                return Err(format!("GitHub merge-queue request failed: {result}"));
+            } else if request_id.is_empty() {
+                println!("Inspect GitHub response before taking any further action: {result}");
+            }
+        }
+        Command::MergeResult { repo, pr, request_id } => {
+            let client = GitHubClient::from_env()?;
+            let result = client.get_async_merge_result(&repo, pr, &request_id)?;
+            println!("{}", serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?);
+            let status = result.get("status").and_then(serde_json::Value::as_str).unwrap_or("");
+            if status == "enqueued" {
+                println!("The PR is queued; it has not necessarily merged.");
+            }
+        }
+        Command::PublishCandidate { repo, candidate_ref, sha, execute } => {
+            if !execute {
+                println!("DRY RUN: would publish {repo}@{sha} as {candidate_ref}.");
+                return Ok(());
+            }
+            let client = GitHubClient::from_env()?;
+            let result = client.publish_candidate_ref(&repo, &candidate_ref, &sha)?;
+            println!("CANDIDATE_REF: {}", serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?);
         }
         Command::Promote { repo, pr, sha, base, checks, db, allow_waivers, execute } => {
             let gate = make_gate(repo.clone(), sha.clone(), checks, allow_waivers)?;
