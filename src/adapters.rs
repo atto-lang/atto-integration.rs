@@ -2,8 +2,9 @@
 //! authentication, pagination, rate limits, and GitHub API error handling.
 
 use crate::{evidence::{CheckReceipt, PromotionGate}, manifest::Candidate};
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullRequestSnapshot {
     pub repository: String,
     pub number: u64,
