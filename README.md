@@ -49,14 +49,21 @@ Set `GITHUB_TOKEN` (or `GH_TOKEN`) with least-privilege repository access:
 atto-integration github-discover --repos atto-lang/atto-source.rs,atto-lang/atto-source.java --out queue.json
 atto-integration github-evidence --repo atto-lang/atto-source.rs --sha <candidate-sha>
 atto-integration gate --repo atto-lang/atto-source.rs --sha <candidate-sha> --checks 'CI/Rust checks'
+# Build candidate from exact source commit SHAs in an isolated worktree.
+scripts/build-candidate.sh ../atto-source.rs <base-sha> <pr-head-sha>
+# Publish a locally built candidate commit as a new immutable branch (never force-pushes).
+scripts/publish-candidate-ref.sh ../atto-source.rs origin integration/candidate-123 <candidate-sha> <base-sha>
+# Open a promotion PR from that ref, after independent candidate qualification.
 atto-integration open-promotion --repo atto-lang/atto-source.rs --candidate-ref integration/candidate-123 --base main --title 'Promote qualified candidate' --body-file promotion.md
-# Dry run first. The evidence gate is evaluated before any merge request.
-atto-integration promote --repo atto-lang/atto-source.rs --pr 123 --sha <candidate-sha> --checks 'CI/Rust checks'
-# Mutating merge requires explicit opt-in:
-atto-integration promote --repo atto-lang/atto-source.rs --pr 123 --sha <candidate-sha> --checks 'CI/Rust checks' --execute
+# Dry run, then explicitly enqueue the exact tested head into GitHub's merge queue.
+atto-integration enqueue --repo atto-lang/atto-source.rs --pr 123 --sha <candidate-sha> --checks 'CI/Rust checks'
+atto-integration enqueue --repo atto-lang/atto-source.rs --pr 123 --sha <candidate-sha> --checks 'CI/Rust checks' --execute
+# Query the asynchronous enqueue request using the returned request UUID.
+atto-integration merge-result --repo atto-lang/atto-source.rs --pr 123 --request-id <uuid>
+# Direct merge is a separate, guarded fallback where no merge queue is configured.
 ```
 
-The evidence database defaults to `.atto-integration/evidence.sqlite`. A missing workflow run or in-progress job leaves the required gate unsatisfied. A planned batch and a locally built candidate are not promotion authorization; native protected-branch checks and review remain required.
+The evidence database defaults to `.atto-integration/evidence.sqlite`. A missing workflow run or in-progress job leaves the required gate unsatisfied. The publish script only creates a new `integration/candidate-*` branch, verifies the remote ref SHA, and refuses to overwrite an existing candidate ref. The `enqueue` command submits an asynchronous GitHub merge-queue request; `enqueued` is not `merged`. A planned batch and a locally built candidate are not promotion authorization; native merge-group checks, protected-branch rules, and review remain required.
 
 ## Supported backend family
 
