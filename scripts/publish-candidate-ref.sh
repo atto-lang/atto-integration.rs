@@ -45,7 +45,9 @@ local_ref="refs/atto-integration/publish/${candidate_sha}"
 cleanup() { git -C "$repo" update-ref -d "$local_ref" >/dev/null 2>&1 || true; }
 trap cleanup EXIT INT TERM
 git -C "$repo" update-ref "$local_ref" "$candidate_sha"
-git -C "$repo" push "$remote" "$local_ref:refs/heads/$candidate_ref"
+# The empty expected value is a create-only lease. If another writer creates
+# the ref after ls-remote, this push fails instead of fast-forwarding it.
+git -C "$repo" push --force-with-lease="refs/heads/$candidate_ref:" "$remote" "$local_ref:refs/heads/$candidate_ref"
 
 published=$(git -C "$repo" ls-remote --heads "$remote" "refs/heads/$candidate_ref" | awk 'NR==1 {print $1}')
 [[ "$published" == "$candidate_sha" ]] || {
