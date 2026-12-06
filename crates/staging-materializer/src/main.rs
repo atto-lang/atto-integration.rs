@@ -58,20 +58,28 @@ fn validate_dependency_order(m:&Manifest,repository:&str,through:usize)->Result<
   }}
  }Ok(())
 }
-fn normalize_origin(s:&str)->String{
- let mut value=s.trim().to_owned();
- for prefix in ["https://github.com/","http://github.com/","git@github.com:","ssh://git@github.com/"]{if let Some(rest)=value.strip_prefix(prefix){value=rest.to_owned();break;}}
+fn normalize_origin(s:&str)->Option<String>{
+ let trimmed=s.trim();
+ let mut value=if let Some(rest)=trimmed.strip_prefix("https://github.com/"){rest.to_owned()}
+ else if let Some(rest)=trimmed.strip_prefix("git@github.com:"){rest.to_owned()}
+ else if let Some(rest)=trimmed.strip_prefix("ssh://git@github.com/"){rest.to_owned()}
+ else{return None;};
  if let Some(rest)=value.strip_suffix(".git"){value=rest.to_owned();}
- value.trim_end_matches('/').to_ascii_lowercase()
+ let value=value.trim_end_matches('/').to_ascii_lowercase();
+ if value.split('/').count()!=2||value.split('/').any(|part|part.is_empty()||!part.chars().all(|c|c.is_ascii_alphanumeric()||matches!(c,'-'|'_'|'.'))){return None;}
+ Some(value)
 }
 fn ensure_clean(repo:&Path)->Result<(),Box<dyn Error>>{
  if !txt(repo,["status","--porcelain","--untracked-files=all"])?.is_empty(){return Err(err("working tree is dirty"));}Ok(())
 }
 fn ensure_safe_git_config(repo:&Path)->Result<(),Box<dyn Error>>{
- let output=command(repo).args(["config","--local","--get-regexp","^(merge\\..*\\.driver|filter\\..*\\.(clean|smudge|process))$"]).output()?;
- if output.status.success()&&!String::from_utf8_lossy(&output.stdout).trim().is_empty(){
-  return Err(err("repository config contains external merge drivers or filters; refusing to execute repository-configured commands"));
- }Ok(())
+ let pattern="^(merge\\..*\\.driver|filter\\..*\\.(clean|smudge|process)|credential\\..*\\.helper|core\\.(sshCommand|askPass|fsmonitor))$";
+ let output=command(repo).args(["config","--local","--get-regexp",pattern]).output()?;
+ match output.status.code(){
+  Some(1)=>Ok(()),
+  Some(0)=>Err(err(format!("repository config contains executable Git settings; refusing: {}",String::from_utf8_lossy(&output.stdout).trim()))),
+  _=>Err(err(format!("unable to audit repository Git config: {}",String::from_utf8_lossy(&output.stderr).trim())))
+ }
 }
 fn ensure_common_history(repo:&Path,base:&str,head:&str)->Result<(),Box<dyn Error>>{
  let merge_base=txt(repo,["merge-base",base,head])?;
@@ -91,7 +99,7 @@ fn create_worktree(repo:&Path,base:&str,digest:&str,index:usize)->Result<PathBuf
 fn abort_merge(worktree:&Path){let _=command(worktree).args(["merge","--abort"]).status();}
 fn merge_one(worktree:&Path,candidate:&Candidate,reference:&str,digest:&str)->Result<String,Box<dyn Error>>{
  let before=txt(worktree,["rev-parse","HEAD"])?;
- let message=format!("Integrate {}#{}: {}\n\nAtto-Source-Repository: {}\nAtto-Source-PR: #{}\nAtto-Source-Head: {}\nAtto-Integration-Manifest: {}\n",candidate.repository,candidate.pull_request,candidate.title,candidate.repository,candidate.pull_request,candidate.head_sha,digest);
+ let message=format!("Integrate {}#{}: {}\n\nAtto-Source-Repository: {}\nAtto-Source-PR: #{}\nAtto-Source-Head: {}\nAtto-Integration-Manifest: {}\n",candidate.repository,candidate.pull_request,subject,candidate.repository,candidate.pull_request,candidate.head_sha,digest);
  let output=command(worktree).args(["merge","--no-commit","--no-ff","--no-edit",reference]).output()?;
  if !output.status.success(){
   let conflicts=command(worktree).args(["diff","--name-only","--diff-filter=U"]).output()?;
@@ -111,7 +119,7 @@ fn materialize(repo:&Path,manifest:&Manifest,index:usize)->Result<Receipt,Box<dy
  let batch=batch_for(manifest,index)?;validate_dependency_order(manifest,&batch.repository,index)?;
  ensure_clean(repo)?;ensure_safe_git_config(repo)?;
  let origin=txt(repo,["remote","get-url","origin"])?;
- if normalize_origin(&origin)!=normalize_origin(&batch.repository){return Err(err(format!("origin {} does not match {}",origin,batch.repository)));}
+ if normalize_origin(&origin).as_deref()!=Some(batch.repository.to_ascii_lowercase().as_str()){return Err(err(format!("origin {} is not the expected GitHub repository {}",origin,batch.repository)));}
  let checkout=txt(repo,["rev-parse","HEAD"])?;if checkout!=batch.base_sha{return Err(err("checkout HEAD differs from manifest base SHA"));}
  let batches=manifest.body.batches.iter().filter(|b|b.repository==batch.repository&&b.index<=index).collect::<Vec<_>>();
  if batches.last().map(|b|b.index)!=Some(index){return Err(err("selected batch missing from cumulative plan"));}
@@ -160,5 +168,5 @@ mod tests{
  #[test]fn already_integrated_change_is_noop(){let(_dir,repo)=init_repo();let base=git_test(&repo,&["rev-parse","HEAD"]);let work=repo.join("worktree");git_test(&repo,&["worktree","add","--detach",work.to_str().unwrap(),&base]);let c=candidate(base.clone());assert_eq!(merge_one(&work,&c,&base,"digest").unwrap(),base);git_test(&repo,&["worktree","remove","--force",work.to_str().unwrap()]);}
  #[test]fn conflict_aborts_and_leaves_worktree_clean(){let(_dir,repo)=init_repo();let base=git_test(&repo,&["rev-parse","HEAD"]);git_test(&repo,&["checkout","-qb","feature"]);fs::write(repo.join("base.txt"),"feature edit\n").unwrap();git_test(&repo,&["add","."]);git_test(&repo,&["commit","-qm","feature"]);let head=git_test(&repo,&["rev-parse","HEAD"]);git_test(&repo,&["checkout","-q","-"]);fs::write(repo.join("base.txt"),"main edit\n").unwrap();git_test(&repo,&["add","."]);git_test(&repo,&["commit","-qm","main"]);let main=git_test(&repo,&["rev-parse","HEAD"]);let work=repo.join("worktree");git_test(&repo,&["worktree","add","--detach",work.to_str().unwrap(),&main]);let mut c=candidate(head);c.changed_paths=vec!["base.txt".into()];assert!(merge_one(&work,&c,"feature","digest").is_err());assert_eq!(git_test(&work,&["rev-parse","HEAD"]),main);assert!(git_test(&work,&["status","--porcelain"]).is_empty());git_test(&repo,&["worktree","remove","--force",work.to_str().unwrap()]);}
  #[test]fn detects_external_merge_driver_and_filter_config(){let(_dir,repo)=init_repo();git_test(&repo,&["config","merge.custom.driver","/bin/false %O %A %B"]);assert!(ensure_safe_git_config(&repo).is_err());}
- #[test]fn validates_full_shas_and_github_origins(){assert!(valid_sha(&"a".repeat(40)));assert!(valid_sha(&"b".repeat(64)));assert!(!valid_sha("abc"));assert_eq!(normalize_origin("https://github.com/atto-lang/test.git"),"atto-lang/test");assert_eq!(normalize_origin("git@github.com:atto-lang/test.git"),"atto-lang/test");}
+ #[test]fn validates_full_shas_and_github_origins(){assert!(valid_sha(&"a".repeat(40)));assert!(valid_sha(&"b".repeat(64)));assert!(!valid_sha("abc"));assert_eq!(normalize_origin("https://github.com/atto-lang/test.git").as_deref(),Some("atto-lang/test"));assert_eq!(normalize_origin("git@github.com:atto-lang/test.git").as_deref(),Some("atto-lang/test"));assert!(normalize_origin("https://evil.example/atto-lang/test.git").is_none());assert!(normalize_origin("atto-lang/test").is_none());}
 }
