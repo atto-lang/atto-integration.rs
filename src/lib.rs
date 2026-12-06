@@ -1,10 +1,14 @@
-//! Deterministic planning primitives for the AttoLang integration train.
+//! Deterministic planning and qualification primitives for the AttoLang
+//! integration train.
 //!
-//! This crate does not perform GitHub mutations. Remote orchestration must use
-//! the exact-head and evidence rules documented in docs/evidence-contract.md.
+//! Remote GitHub operations are expressed as adapter traits. Implementations
+//! must enforce the exact-head and evidence rules in docs/evidence-contract.md.
 
+pub mod adapters;
+pub mod evidence;
 pub mod manifest;
 pub mod planner;
 
+pub use evidence::{CheckReceipt, EvidenceLedger, EvidenceOutcome, PromotionGate};
 pub use manifest::{Candidate, Manifest, ManifestError, RepositoryRef};
 pub use planner::{plan_batches, Plan, PlanError};

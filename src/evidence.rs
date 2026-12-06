@@ -1,0 +1,215 @@
+use serde::{Deserialize, Serialize};
+use std::{collections::HashSet, fs::{self, OpenOptions}, io::{BufRead, BufReader, Write}, path::Path};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum EvidenceOutcome {
+    Pass,
+    Fail,
+    NotExecuted,
+    Stale,
+    Waived,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CheckReceipt {
+    pub repository: String,
+    pub candidate_sha: String,
+    pub check_name: String,
+    pub run_id: String,
+    pub outcome: EvidenceOutcome,
+    pub executed_steps: u32,
+    pub recorded_at: String,
+    #[serde(default)]
+    pub artifact_urls: Vec<String>,
+}
+
+impl CheckReceipt {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.repository.trim().is_empty() || self.check_name.trim().is_empty() || self.run_id.trim().is_empty() {
+            return Err("repository, check_name, and run_id must be non-empty".into());
+        }
+        if !is_sha(&self.candidate_sha) {
+            return Err("candidate_sha must be a 40-character hexadecimal SHA".into());
+        }
+        if self.recorded_at.trim().is_empty() {
+            return Err("recorded_at must be non-empty".into());
+        }
+        if self.executed_steps == 0 && self.outcome == EvidenceOutcome::Pass {
+            return Err("zero executed steps cannot be recorded as PASS".into());
+        }
+        if self.outcome == EvidenceOutcome::NotExecuted && self.executed_steps != 0 {
+            return Err("NOT_EXECUTED must have zero executed steps".into());
+        }
+        Ok(())
+    }
+}
+
+fn is_sha(value: &str) -> bool {
+    value.len() == 40 && value.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PromotionGate {
+    pub repository: String,
+    pub candidate_sha: String,
+    pub expected_checks: Vec<String>,
+    pub receipts: Vec<CheckReceipt>,
+    pub allow_waivers: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateDecision {
+    pub promotable: bool,
+    pub missing_checks: Vec<String>,
+    pub rejected_checks: Vec<String>,
+}
+
+impl PromotionGate {
+    /// Evaluate only receipts for this exact candidate SHA. Missing, stale,
+    /// failed, not-executed, or unauthorized-waiver checks block promotion.
+    pub fn evaluate(&self) -> Result<GateDecision, String> {
+        if self.repository.trim().is_empty() || !is_sha(&self.candidate_sha) {
+            return Err("gate requires repository and a valid candidate SHA".into());
+        }
+
+        let mut missing = Vec::new();
+        let mut rejected = Vec::new();
+        let mut seen = HashSet::new();
+
+        for expected in &self.expected_checks {
+            if !seen.insert(expected) {
+                return Err(format!("duplicate expected check: {expected}"));
+            }
+            let matching: Vec<&CheckReceipt> = self.receipts.iter()
+                .filter(|receipt| receipt.repository == self.repository && receipt.check_name == *expected)
+                .collect();
+
+            let exact = matching.iter().find(|r| r.candidate_sha == self.candidate_sha);
+            match exact {
+                None => {
+                    if matching.is_empty() { missing.push(expected.clone()); }
+                    else { rejected.push(format!("{expected}: evidence is stale for another SHA")); }
+                }
+                Some(receipt) => {
+                    receipt.validate()?;
+                    match receipt.outcome {
+                        EvidenceOutcome::Pass => {}
+                        EvidenceOutcome::Waived if self.allow_waivers => {}
+                        outcome => rejected.push(format!("{expected}: {outcome:?}")),
+                    }
+                }
+            }
+        }
+
+        Ok(GateDecision {
+            promotable: missing.is_empty() && rejected.is_empty(),
+            missing_checks: missing,
+            rejected_checks: rejected,
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct EvidenceLedger;
+
+impl EvidenceLedger {
+    /// Append one JSONL receipt. Existing records are never rewritten.
+    /// Create the parent directory if needed; each line is flushed before return.
+    pub fn append(path: impl AsRef<Path>, receipt: &CheckReceipt) -> Result<(), String> {
+        receipt.validate()?;
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("create ledger directory: {e}"))?;
+        }
+        let mut file = OpenOptions::new().create(true).append(true).open(path)
+            .map_err(|e| format!("open evidence ledger: {e}"))?;
+        let line = serde_json::to_string(receipt).map_err(|e| format!("serialize receipt: {e}"))?;
+        writeln!(file, "{line}").map_err(|e| format!("append receipt: {e}"))?;
+        file.flush().map_err(|e| format!("flush receipt: {e}"))
+    }
+
+    pub fn read(path: impl AsRef<Path>) -> Result<Vec<CheckReceipt>, String> {
+        let file = fs::File::open(path).map_err(|e| format!("open evidence ledger: {e}"))?;
+        let mut receipts = Vec::new();
+        for (index, line) in BufReader::new(file).lines().enumerate() {
+            let line = line.map_err(|e| format!("read ledger line {}: {e}", index + 1))?;
+            if line.trim().is_empty() { continue; }
+            let receipt: CheckReceipt = serde_json::from_str(&line)
+                .map_err(|e| format!("parse ledger line {}: {e}", index + 1))?;
+            receipt.validate().map_err(|e| format!("invalid ledger line {}: {e}", index + 1))?;
+            receipts.push(receipt);
+        }
+        Ok(receipts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn receipt(outcome: EvidenceOutcome, sha: &str, steps: u32) -> CheckReceipt {
+        CheckReceipt {
+            repository: "atto-lang/atto-source.rs".into(),
+            candidate_sha: sha.into(),
+            check_name: "rust-tests".into(),
+            run_id: "run-123".into(),
+            outcome,
+            executed_steps: steps,
+            recorded_at: "2026-12-06T18:00:00-05:00".into(),
+            artifact_urls: vec![],
+        }
+    }
+
+    #[test]
+    fn zero_step_pass_is_rejected() {
+        assert!(receipt(EvidenceOutcome::Pass, &"a".repeat(40), 0).validate().is_err());
+    }
+
+    #[test]
+    fn zero_step_not_executed_is_valid() {
+        assert!(receipt(EvidenceOutcome::NotExecuted, &"a".repeat(40), 0).validate().is_ok());
+    }
+
+    #[test]
+    fn exact_sha_pass_opens_gate() {
+        let sha = "a".repeat(40);
+        let gate = PromotionGate {
+            repository: "atto-lang/atto-source.rs".into(),
+            candidate_sha: sha.clone(),
+            expected_checks: vec!["rust-tests".into()],
+            receipts: vec![receipt(EvidenceOutcome::Pass, &sha, 3)],
+            allow_waivers: false,
+        };
+        assert!(gate.evaluate().unwrap().promotable);
+    }
+
+    #[test]
+    fn stale_or_not_executed_receipt_blocks_gate() {
+        let current = "b".repeat(40);
+        let stale = "a".repeat(40);
+        let gate = PromotionGate {
+            repository: "atto-lang/atto-source.rs".into(),
+            candidate_sha: current,
+            expected_checks: vec!["rust-tests".into()],
+            receipts: vec![receipt(EvidenceOutcome::Pass, &stale, 3)],
+            allow_waivers: false,
+        };
+        let decision = gate.evaluate().unwrap();
+        assert!(!decision.promotable);
+        assert_eq!(decision.rejected_checks.len(), 1);
+    }
+
+    #[test]
+    fn not_executed_blocks_gate() {
+        let sha = "c".repeat(40);
+        let gate = PromotionGate {
+            repository: "atto-lang/atto-source.rs".into(),
+            candidate_sha: sha.clone(),
+            expected_checks: vec!["rust-tests".into()],
+            receipts: vec![receipt(EvidenceOutcome::NotExecuted, &sha, 0)],
+            allow_waivers: false,
+        };
+        assert!(!gate.evaluate().unwrap().promotable);
+    }
+}
