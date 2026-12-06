@@ -190,7 +190,7 @@ impl GitHubClient {
     /// Enqueue an exact PR head for GitHub's native merge queue. This is an
     /// asynchronous request: an "enqueued" response is not a merged result.
     pub fn enqueue_pull_request(
-        &self, repository: &str, pr_number: u64, expected_head_sha: &str
+        &self, repository: &str, pr_number: u64, expected_head_sha: &str, expected_base: &str
     ) -> Result<Value, String> {
         validate_repository(repository)?;
         validate_sha(expected_head_sha)?;
@@ -203,8 +203,14 @@ impl GitHubClient {
         if actual_head != expected_head_sha {
             return Err(format!("PR head moved: expected {expected_head_sha}, found {actual_head}"));
         }
+        validate_branch_name(expected_base)?;
         let base = pr.pointer("/base/ref").and_then(Value::as_str).unwrap_or("");
-        validate_branch_name(base)?;
+        if base != expected_base {
+            return Err(format!("PR targets {base}, expected {expected_base}"));
+        }
+        if pr.get("mergeable").and_then(Value::as_bool) == Some(false) {
+            return Err("GitHub reports the PR is not mergeable".into());
+        }
         self.request_json(Method::PUT, &format!("/repos/{repository}/pulls/{pr_number}/merge-async"), Some(serde_json::json!({
             "sha": expected_head_sha,
             "merge_action": "merge_queue",
