@@ -41,7 +41,7 @@ for invalid_ref in integration/candidate-../main integration/candidate-name.lock
     exit 1
   fi
 done
-if "$script" "$tmp/work" --upload-pack origin integration/candidate-injection "$other" "$base" >"$tmp/remote.log" 2>&1; then
+if "$script" "$tmp/work" --upload-pack integration/candidate-injection "$other" "$base" >"$tmp/remote.log" 2>&1; then
   echo "ERROR: option-like remote was accepted" >&2
   exit 1
 fi
