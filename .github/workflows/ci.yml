@@ -23,7 +23,7 @@ jobs:
         name: Clippy
       - run: cargo test --workspace
         name: Tests
-      - run: cargo run -p staging-synthesizer -- --help || test "$?" -eq 1
+      - run: cargo run -p staging-synthesizer -- --help
         name: Staging planner CLI presence
       - run: cargo run -p atto-integration -- plan examples/candidates.json
         name: CLI smoke test
