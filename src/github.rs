@@ -127,12 +127,17 @@ impl GitHubClient {
     pub fn collect_workflow_receipts(&self, repository: &str, candidate_sha: &str) -> Result<Vec<CheckReceipt>, String> {
         validate_repository(repository)?;
         validate_sha(candidate_sha)?;
-        let runs = self.paged_get(&format!("/repos/{repository}/actions/runs?head_sha={candidate_sha}&event=pull_request"))?;
+        let mut runs = Vec::new();
+        for event in ["pull_request", "merge_group", "push"] {
+            runs.extend(self.paged_get(&format!("/repos/{repository}/actions/runs?head_sha={candidate_sha}&event={event}"))?);
+        }
+        let mut seen_runs = std::collections::HashSet::new();
         let mut receipts = Vec::new();
         for run in runs {
             let run_sha = run.get("head_sha").and_then(Value::as_str).unwrap_or("");
             if run_sha != candidate_sha { continue; }
             let run_id = run.get("id").and_then(Value::as_u64).ok_or("workflow run missing id")?.to_string();
+            if !seen_runs.insert(run_id.clone()) { continue; }
             let workflow = run.get("name").and_then(Value::as_str).unwrap_or("workflow").to_string();
             let jobs = self.paged_get(&format!("/repos/{repository}/actions/runs/{run_id}/jobs"))?;
             if jobs.is_empty() {
@@ -143,21 +148,13 @@ impl GitHubClient {
                 let job_name = job.get("name").and_then(Value::as_str).unwrap_or("unnamed-job");
                 let check_name = format!("{workflow}/{job_name}");
                 let steps = job.get("steps").and_then(Value::as_array).cloned().unwrap_or_default();
-                let conclusion = job.get("conclusion").and_then(Value::as_str).unwrap_or("");
-                // In-progress jobs are deliberately omitted: partial execution
-                // is not a final receipt and will remain missing at the gate.
-                if conclusion.is_empty() { continue; }
+                let conclusion = job.get("conclusion").and_then(Value::as_str);
                 let executed = steps.iter().filter(|step| {
                     step.get("status").and_then(Value::as_str) == Some("completed")
                         && step.get("conclusion").and_then(Value::as_str) != Some("skipped")
                 }).count() as u32;
-                let outcome = if executed == 0 {
-                    EvidenceOutcome::NotExecuted
-                } else if conclusion == "success" {
-                    EvidenceOutcome::Pass
-                } else {
-                    EvidenceOutcome::Fail
-                };
+                // A running job is omitted; an empty final job is NOT_EXECUTED.
+                let Some(outcome) = classify_job_evidence(conclusion, executed) else { continue; };
                 receipts.push(receipt(repository, candidate_sha, &check_name, &run_id, outcome, executed));
             }
         }
@@ -221,11 +218,8 @@ impl GitHubClient {
     ) -> Result<Value, String> {
         validate_repository(repository)?;
         validate_sha(candidate_sha)?;
-        if !candidate_ref.starts_with("integration/candidate-")
-            || candidate_ref.contains("..") || candidate_ref.ends_with('/')
-            || candidate_ref.contains(' ')
-        {
-            return Err("candidate ref must be a safe integration/candidate-* branch name".into());
+        if !valid_candidate_ref(candidate_ref) {
+            return Err("candidate ref must match integration/candidate-NAME using only letters, digits, dot, underscore, and hyphen".into());
         }
         let commit = self.request_json(Method::GET, &format!("/repos/{repository}/commits/{candidate_sha}"), None)?;
         let confirmed = commit.get("sha").and_then(Value::as_str).unwrap_or("");
@@ -298,6 +292,28 @@ fn receipt(repository: &str, sha: &str, check: &str, run_id: &str, outcome: Evid
         executed_steps: steps, recorded_at: chrono::Utc::now().to_rfc3339(), artifact_urls: Vec::new()
     }
 }
+
+fn classify_job_evidence(conclusion: Option<&str>, executed_steps: u32) -> Option<EvidenceOutcome> {
+    let conclusion = conclusion?;
+    if executed_steps == 0 {
+        Some(EvidenceOutcome::NotExecuted)
+    } else if conclusion == "success" {
+        Some(EvidenceOutcome::Pass)
+    } else {
+        Some(EvidenceOutcome::Fail)
+    }
+}
+
+fn valid_candidate_ref(candidate_ref: &str) -> bool {
+    candidate_ref.starts_with("integration/candidate-")
+        && candidate_ref["integration/candidate-".len()..].len() > 0
+        && candidate_ref.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/' || b == b'.' || b == b'_' || b == b'-')
+        && !candidate_ref.contains("..")
+        && !candidate_ref.ends_with('/')
+        && !candidate_ref.ends_with('.')
+        && candidate_ref.matches('/').count() == 1
+}
+
 fn validate_repository(repository: &str) -> Result<(), String> {
     let parts: Vec<_> = repository.split('/').collect();
     if parts.len() != 2 || parts.iter().any(|p| p.is_empty() || p.contains(char::is_whitespace)) {
@@ -321,5 +337,20 @@ mod tests {
     #[test]
     fn parses_owner_repo() {
         assert!(validate_repository("atto-lang/atto-source.rs").is_ok());
+    }
+    #[test]
+    fn accepts_only_safe_candidate_refs() {
+        assert!(valid_candidate_ref("integration/candidate-pr123-a1b2c3d4"));
+        assert!(!valid_candidate_ref("integration/candidate-../main"));
+        assert!(!valid_candidate_ref("refs/heads/main"));
+        assert!(!valid_candidate_ref("integration/candidate-name/extra"));
+        assert!(!valid_candidate_ref("integration/candidate-name."));
+    }
+    #[test]
+    fn in_progress_jobs_are_not_receipts() {
+        assert_eq!(classify_job_evidence(None, 0), None);
+        assert_eq!(classify_job_evidence(Some("success"), 0), Some(EvidenceOutcome::NotExecuted));
+        assert_eq!(classify_job_evidence(Some("success"), 2), Some(EvidenceOutcome::Pass));
+        assert_eq!(classify_job_evidence(Some("cancelled"), 1), Some(EvidenceOutcome::Fail));
     }
 }
