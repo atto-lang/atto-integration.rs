@@ -4,13 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: atto-integration-ci-${{ github.ref }}
+  group: atto-integration-ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -23,8 +24,10 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Shell syntax
+      - name: Candidate builder shell syntax
         run: bash -n scripts/build-candidate.sh
+      - name: Candidate publication shell syntax
+        run: bash -n scripts/publish-candidate-ref.sh
       - name: Format
         run: cargo fmt --all -- --check
       - name: Lint
