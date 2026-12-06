@@ -33,3 +33,12 @@ GitHub does not offer a general multi-repository atomic transaction. Promote eac
 
 
 Direct REST promotion fails closed unless the target branch exposes configured required status checks through GitHub branch protection. If the repository uses a native merge queue or ruleset-only protection, enqueue the candidate through that native mechanism; do not weaken protection or bypass the queue to make the direct merge command work. The direct merge path also requires an open, non-draft PR, the expected target branch, and an unchanged PR head SHA.
+
+
+## Candidate refs and native merge queues
+
+Build candidates in detached worktrees from frozen commit SHAs. The reference publication script pushes the resulting candidate commit under a new `integration/candidate-*` ref, verifies the published ref points to the exact SHA, and refuses to overwrite a pre-existing ref. It does not update `main` or contributor branches. Local Git credentials are used for the push; the GitHub API token is not written to Git configuration or passed through command-line arguments by the script.
+
+The CLI `enqueue` command first evaluates the SQLite evidence gate, refreshes the PR, verifies it remains open, non-draft, and at the exact expected head SHA, then requests GitHub's asynchronous merge API with `merge_action=merge_queue` and `bypass_rules=false`. Use `--execute` to submit the request; without it the command is a dry run. A result with status `enqueued` means only that the PR entered the queue. Use `merge-result` to inspect pending/failed outcomes. Confirm eventual merge separately by checking the PR's merged state and merge commit SHA.
+
+The CI workflow includes the `merge_group` event so GitHub merge-queue candidate commits run the same formatting, lint, shell syntax, and test gates. Repositories must configure their merge queue to require this workflow's check.
