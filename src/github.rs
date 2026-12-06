@@ -176,6 +176,80 @@ impl GitHubClient {
         })))
     }
 
+
+    /// Enqueue an exact PR head for GitHub's native merge queue. This is an
+    /// asynchronous request: an "enqueued" response is not a merged result.
+    pub fn enqueue_pull_request(
+        &self, repository: &str, pr_number: u64, expected_head_sha: &str
+    ) -> Result<Value, String> {
+        validate_repository(repository)?;
+        validate_sha(expected_head_sha)?;
+        let pr = self.request_json(Method::GET, &format!("/repos/{repository}/pulls/{pr_number}"), None)?;
+        let actual_head = pr.pointer("/head/sha").and_then(Value::as_str).unwrap_or("");
+        let state = pr.get("state").and_then(Value::as_str).unwrap_or("");
+        let draft = pr.get("draft").and_then(Value::as_bool).unwrap_or(true);
+        if state != "open" { return Err(format!("PR is not open (state={state})")); }
+        if draft { return Err("draft PRs cannot be enqueued".into()); }
+        if actual_head != expected_head_sha {
+            return Err(format!("PR head moved: expected {expected_head_sha}, found {actual_head}"));
+        }
+        self.request_json(Method::PUT, &format!("/repos/{repository}/pulls/{pr_number}/merge-async"), Some(serde_json::json!({
+            "sha": expected_head_sha,
+            "merge_action": "merge_queue",
+            "bypass_rules": false
+        })))
+    }
+
+    /// Read the result of an asynchronous merge/queue request by its UUID.
+    pub fn get_async_merge_result(
+        &self, repository: &str, pr_number: u64, request_id: &str
+    ) -> Result<Value, String> {
+        validate_repository(repository)?;
+        if request_id.trim().is_empty() { return Err("async merge request ID must be non-empty".into()); }
+        self.request_json(
+            Method::GET,
+            &format!("/repos/{repository}/pulls/{pr_number}/merge-async/{request_id}"),
+            None
+        )
+    }
+
+    /// Publish a candidate commit that has already been pushed to this remote
+    /// object database. Only refs/heads/integration/candidate-* are permitted.
+    /// Existing refs are idempotent only when they already point at the same SHA.
+    pub fn publish_candidate_ref(
+        &self, repository: &str, candidate_ref: &str, candidate_sha: &str
+    ) -> Result<Value, String> {
+        validate_repository(repository)?;
+        validate_sha(candidate_sha)?;
+        if !candidate_ref.starts_with("integration/candidate-")
+            || candidate_ref.contains("..") || candidate_ref.ends_with('/')
+            || candidate_ref.contains(' ')
+        {
+            return Err("candidate ref must be a safe integration/candidate-* branch name".into());
+        }
+        let commit = self.request_json(Method::GET, &format!("/repos/{repository}/commits/{candidate_sha}"), None)?;
+        let confirmed = commit.get("sha").and_then(Value::as_str).unwrap_or("");
+        if confirmed != candidate_sha { return Err("remote commit SHA did not match candidate SHA".into()); }
+        let full_ref = format!("refs/heads/{candidate_ref}");
+        let encoded_ref = candidate_ref.split('/').map(|s| urlencoding::encode(s).to_string()).collect::<Vec<_>>().join("/");
+        let existing = self.request_json(Method::GET, &format!("/repos/{repository}/git/ref/heads/{encoded_ref}"), None);
+        match existing {
+            Ok(value) => {
+                let existing_sha = value.pointer("/object/sha").and_then(Value::as_str).unwrap_or("");
+                if existing_sha == candidate_sha {
+                    return Ok(serde_json::json!({"ref":full_ref,"object":{"sha":candidate_sha},"created":false,"idempotent":true}));
+                }
+                return Err(format!("candidate ref already exists at {existing_sha}; refusing to move it"));
+            }
+            Err(error) if error.contains("404") || error.contains("Not Found") => {}
+            Err(error) => return Err(format!("inspect existing candidate ref: {error}")),
+        }
+        let created = self.request_json(Method::POST, &format!("/repos/{repository}/git/refs"), Some(serde_json::json!({
+            "ref": full_ref, "sha": candidate_sha
+        })))?;
+        Ok(created)
+    }
+
     /// Merge only the exact candidate PR head SHA supplied by the caller.
     /// The caller must have independently evaluated the evidence gate first.
     pub fn merge_promotion_pull_request(
