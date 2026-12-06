@@ -73,6 +73,9 @@ impl PromotionGate {
             return Err("gate requires repository and a valid candidate SHA".into());
         }
 
+        if self.expected_checks.is_empty() {
+            return Err("promotion gate requires at least one expected check".into());
+        }
         let mut missing = Vec::new();
         let mut rejected = Vec::new();
         let mut seen = HashSet::new();
@@ -162,6 +165,18 @@ mod tests {
             recorded_at: "2026-12-06T18:00:00-05:00".into(),
             artifact_urls: vec![],
         }
+    }
+
+    #[test]
+    fn empty_required_check_set_is_rejected() {
+        let gate = PromotionGate {
+            repository: "atto-lang/atto-source.rs".into(),
+            candidate_sha: "a".repeat(40),
+            expected_checks: vec![],
+            receipts: vec![],
+            allow_waivers: false,
+        };
+        assert!(gate.evaluate().is_err());
     }
 
     #[test]
