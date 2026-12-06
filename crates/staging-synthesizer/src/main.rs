@@ -17,7 +17,7 @@ struct PullSnapshot {
 #[derive(Debug, Deserialize, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct DependencyIdentity { repository:String, pull_request:u64 }
 #[derive(Debug, Deserialize)]
-struct WorkflowSnapshot { name:String, status:String, conclusion:Option<String>, head_sha:String, jobs:Vec<JobSnapshot>, executed_steps:u32 }
+struct WorkflowSnapshot { id:u64, name:String, status:String, conclusion:Option<String>, head_sha:String, created_at:String, jobs:Vec<JobSnapshot>, executed_steps:u32 }
 #[derive(Debug, Deserialize)]
 struct JobSnapshot { status:String, conclusion:Option<String>, executed_steps:u32 }
 #[derive(Debug, Deserialize)]
@@ -55,10 +55,11 @@ fn qualification_reasons(pr:&PullSnapshot,policy:&Policy)->Vec<String>{
  for name in &required {
   let matching=pr.workflow_runs.iter().filter(|r|r.name==*name&&r.head_sha==pr.head_sha).collect::<Vec<_>>();
   if matching.is_empty(){reasons.push(format!("REQUIRED_WORKFLOW_MISSING_OR_STALE:{name}"));continue;}
-  let passed=matching.iter().any(|r|r.status=="completed"&&r.conclusion.as_deref()==Some("success")
+  let latest=matching.into_iter().max_by(|a,b|a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
+  let passed=latest.map(|r|r.status=="completed"&&r.conclusion.as_deref()==Some("success")
    &&r.executed_steps>0&&!r.jobs.is_empty()
-   &&r.jobs.iter().all(|j|j.status=="completed"&&j.conclusion.as_deref()==Some("success")&&j.executed_steps>0));
-  if !passed{reasons.push(format!("REQUIRED_WORKFLOW_NOT_QUALIFIED:{name}"));}
+   &&r.jobs.iter().all(|j|j.status=="completed"&&j.conclusion.as_deref()==Some("success")&&j.executed_steps>0)).unwrap_or(false);
+  if !passed{reasons.push(format!("REQUIRED_WORKFLOW_LATEST_RUN_NOT_QUALIFIED:{name}"));}
  }
  reasons
 }
@@ -133,12 +134,12 @@ fn run()->Result<(),Box<dyn Error>>{
 #[cfg(test)]
 mod tests{
  use super::*;
- fn workflow(sha:&str)->WorkflowSnapshot{WorkflowSnapshot{name:"ci".into(),status:"completed".into(),conclusion:Some("success".into()),head_sha:sha.into(),jobs:vec![JobSnapshot{status:"completed".into(),conclusion:Some("success".into()),executed_steps:3}],executed_steps:3}}
+ fn workflow(sha:&str)->WorkflowSnapshot{WorkflowSnapshot{id:1,name:"ci".into(),status:"completed".into(),conclusion:Some("success".into()),head_sha:sha.into(),created_at:"2026-12-06T00:00:00Z".into(),jobs:vec![JobSnapshot{status:"completed".into(),conclusion:Some("success".into()),executed_steps:3}],executed_steps:3}}
  fn candidate(n:u64,sha:&str,paths:Vec<&str>)->PullSnapshot{PullSnapshot{repository:"atto-lang/atto-source.rs".into(),number:n,title:format!("PR {n}"),url:"https://example.test/pr".into(),state:"open".into(),merged:false,draft:false,mergeable:Some(true),base_ref:"main".into(),base_sha:"a".repeat(40),head_ref:format!("branch-{n}"),head_sha:sha.into(),changed_paths:paths.into_iter().map(str::to_owned).collect(),explicit_dependencies:vec![],approved_reviewers:vec!["reviewer".into()],workflow_runs:vec![workflow(sha)]}}
  fn snapshot(pulls:Vec<PullSnapshot>)->Snapshot{Snapshot{schema_version:1,collected_at:"test".into(),repositories:vec![RepositorySnapshot{repository:"atto-lang/atto-source.rs".into(),pulls,truncated:false}]}}
  fn policy()->Policy{Policy{default_min_approvals:1,max_batch_size:15,required_workflows:BTreeMap::from([("atto-lang/atto-source.rs".into(),vec!["ci".into()])]),min_approvals:BTreeMap::new()}}
  #[test]fn deterministic_dry_run_batches_independent_changes(){let m=plan(snapshot(vec![candidate(1,&"b".repeat(40),vec!["src/a.rs"]),candidate(2,&"c".repeat(40),vec!["src/b.rs"])]),policy()).unwrap();assert!(m.body.dry_run);assert_eq!(m.body.batches.len(),1);assert_eq!(m.body.batches[0].candidates.len(),2);assert_eq!(m.manifest_sha256.len(),64);}
- #[test]fn zero_step_run_fails(){let mut p=candidate(1,&"b".repeat(40),vec!["src/a.rs"]);p.workflow_runs[0].executed_steps=0;assert!(qualification_reasons(&p,&policy()).iter().any(|r|r.contains("NOT_QUALIFIED")));}
+ #[test]fn newer_failed_run_overrides_older_success(){let mut p=candidate(1,&"b".repeat(40),vec!["src/a.rs"]);let mut newer=workflow(&"b".repeat(40));newer.id=2;newer.created_at="2026-12-07T00:00:00Z".into();newer.conclusion=Some("failure".into());p.workflow_runs.push(newer);assert!(qualification_reasons(&p,&policy()).iter().any(|r|r.contains("LATEST_RUN_NOT_QUALIFIED")));}\n #[test]fn zero_step_run_fails(){let mut p=candidate(1,&"b".repeat(40),vec!["src/a.rs"]);p.workflow_runs[0].executed_steps=0;assert!(qualification_reasons(&p,&policy()).iter().any(|r|r.contains("LATEST_RUN_NOT_QUALIFIED")));}
  #[test]fn draft_fails(){let mut p=candidate(1,&"b".repeat(40),vec!["src/a.rs"]);p.draft=true;assert!(qualification_reasons(&p,&policy()).contains(&"DRAFT".into()));}
  #[test]fn stale_run_fails(){let mut p=candidate(1,&"b".repeat(40),vec!["src/a.rs"]);p.workflow_runs[0].head_sha="c".repeat(40);assert!(qualification_reasons(&p,&policy()).iter().any(|r|r.contains("MISSING_OR_STALE")));}
  #[test]fn missing_approval_fails(){let mut p=candidate(1,&"b".repeat(40),vec!["src/a.rs"]);p.approved_reviewers.clear();assert!(qualification_reasons(&p,&policy()).iter().any(|r|r.contains("INSUFFICIENT_APPROVALS")));}
