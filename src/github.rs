@@ -354,7 +354,7 @@ fn validate_branch_name(branch: &str) -> Result<(), String> {
         || branch.starts_with('/') || branch.ends_with('/')
         || branch.contains("..") || branch.contains("//")
         || branch.ends_with('.') || branch.contains("@{")
-        || branch.bytes().any(|b| b.is_ascii_control() || b == b' ' || b == b'~' || b == b'^' || b == b':' || b == b'?' || b == b'*' || b == b'[' || b == b'\\\\' )
+        || branch.bytes().any(|b| b.is_ascii_control() || b == b' ' || b == b'~' || b == b'^' || b == b':' || b == b'?' || b == b'*' || b == b'[' || b == b'\\' )
     {
         return Err("invalid Git branch name".into());
     }
@@ -392,6 +392,7 @@ mod tests {
     fn validates_branches_and_request_ids() {
         assert!(validate_branch_name("release/2026.12").is_ok());
         assert!(validate_branch_name("main?format=raw").is_err());
+        assert!(validate_branch_name("topic\\unsafe").is_err());
         assert!(validate_request_id("630b9d5e-3f2a-4f7e-8b0c-2d5f9a8c1e42").is_ok());
         assert!(validate_request_id("../../pulls").is_err());
     }
