@@ -133,7 +133,7 @@ fn remove_worktree(repo:&Path,path:&Path)->Result<(),Box<dyn Error>>{
 }
 fn materialize(repo:&Path,manifest:&Manifest,index:usize)->Result<Receipt,Box<dyn Error>>{
  let batch=batch_for(manifest,index)?;validate_dependency_order(manifest,&batch.repository,index)?;
- ensure_checkout_root(repo)?;ensure_clean(repo)?;ensure_safe_git_config(repo)?;
+ ensure_safe_git_config(repo)?;ensure_checkout_root(repo)?;ensure_clean(repo)?;
  let origin=txt(repo,["remote","get-url","origin"])?;
  let expected_origin=batch.repository.to_ascii_lowercase();
  if normalize_origin(&origin).as_deref()!=Some(expected_origin.as_str()){return Err(err(format!("origin {} is not the expected GitHub repository {}",origin,batch.repository)));}
