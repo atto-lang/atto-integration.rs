@@ -95,7 +95,10 @@ impl PromotionGate {
                     receipt.validate()?;
                     match receipt.outcome {
                         EvidenceOutcome::Pass => {}
-                        EvidenceOutcome::Waived if self.allow_waivers => {}
+                        // A boolean opt-in is not an auditable waiver. Until
+                        // signed owner/scope/expiry/compensating-control metadata
+                        // is modeled, WAIVED must never open a promotion gate.
+                        EvidenceOutcome::Waived => rejected.push(format!("{expected}: WAIVED requires a separately recorded, authorized waiver; boolean opt-in is insufficient")),
                         outcome => rejected.push(format!("{expected}: {outcome:?}")),
                     }
                 }
@@ -211,6 +214,21 @@ mod tests {
             allow_waivers: false,
         };
         assert!(!gate.evaluate().unwrap().promotable);
+    }
+
+    #[test]
+    fn waiver_is_rejected_even_when_legacy_boolean_is_enabled() {
+        let sha = "e".repeat(40);
+        let gate = PromotionGate {
+            repository: "atto-lang/atto-source.rs".into(),
+            candidate_sha: sha.clone(),
+            expected_checks: vec!["rust-tests".into()],
+            receipts: vec![receipt(EvidenceOutcome::Waived, &sha, 2)],
+            allow_waivers: true,
+        };
+        let decision = gate.evaluate().unwrap();
+        assert!(!decision.promotable);
+        assert!(decision.rejected_checks[0].contains("authorized waiver"));
     }
 
     #[test]
