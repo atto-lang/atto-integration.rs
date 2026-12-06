@@ -97,8 +97,13 @@ fn create_worktree(repo:&Path,base:&str,digest:&str,index:usize)->Result<PathBuf
  git(repo,["worktree","add","--detach",path.to_str().ok_or("invalid worktree path")?,base])?;Ok(path)
 }
 fn abort_merge(worktree:&Path){let _=command(worktree).args(["merge","--abort"]).status();}
+fn safe_subject(title:&str)->String{
+ let normalized=title.chars().map(|ch|if ch.is_control(){' '}else{ch}).collect::<String>();
+ normalized.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 fn merge_one(worktree:&Path,candidate:&Candidate,reference:&str,digest:&str)->Result<String,Box<dyn Error>>{
  let before=txt(worktree,["rev-parse","HEAD"])?;
+ let subject=safe_subject(&candidate.title);
  let message=format!("Integrate {}#{}: {}\n\nAtto-Source-Repository: {}\nAtto-Source-PR: #{}\nAtto-Source-Head: {}\nAtto-Integration-Manifest: {}\n",candidate.repository,candidate.pull_request,subject,candidate.repository,candidate.pull_request,candidate.head_sha,digest);
  let output=command(worktree).args(["merge","--no-commit","--no-ff","--no-edit",reference]).output()?;
  if !output.status.success(){
@@ -168,5 +173,6 @@ mod tests{
  #[test]fn already_integrated_change_is_noop(){let(_dir,repo)=init_repo();let base=git_test(&repo,&["rev-parse","HEAD"]);let work=repo.join("worktree");git_test(&repo,&["worktree","add","--detach",work.to_str().unwrap(),&base]);let c=candidate(base.clone());assert_eq!(merge_one(&work,&c,&base,"digest").unwrap(),base);git_test(&repo,&["worktree","remove","--force",work.to_str().unwrap()]);}
  #[test]fn conflict_aborts_and_leaves_worktree_clean(){let(_dir,repo)=init_repo();let base=git_test(&repo,&["rev-parse","HEAD"]);git_test(&repo,&["checkout","-qb","feature"]);fs::write(repo.join("base.txt"),"feature edit\n").unwrap();git_test(&repo,&["add","."]);git_test(&repo,&["commit","-qm","feature"]);let head=git_test(&repo,&["rev-parse","HEAD"]);git_test(&repo,&["checkout","-q","-"]);fs::write(repo.join("base.txt"),"main edit\n").unwrap();git_test(&repo,&["add","."]);git_test(&repo,&["commit","-qm","main"]);let main=git_test(&repo,&["rev-parse","HEAD"]);let work=repo.join("worktree");git_test(&repo,&["worktree","add","--detach",work.to_str().unwrap(),&main]);let mut c=candidate(head);c.changed_paths=vec!["base.txt".into()];assert!(merge_one(&work,&c,"feature","digest").is_err());assert_eq!(git_test(&work,&["rev-parse","HEAD"]),main);assert!(git_test(&work,&["status","--porcelain"]).is_empty());git_test(&repo,&["worktree","remove","--force",work.to_str().unwrap()]);}
  #[test]fn detects_external_merge_driver_and_filter_config(){let(_dir,repo)=init_repo();git_test(&repo,&["config","merge.custom.driver","/bin/false %O %A %B"]);assert!(ensure_safe_git_config(&repo).is_err());}
+ #[test]fn sanitizes_multiline_commit_subjects(){assert_eq!(safe_subject("PR title\\nAtto-Source-PR: #999\\tcontinued"),"PR title Atto-Source-PR: #999 continued");}
  #[test]fn validates_full_shas_and_github_origins(){assert!(valid_sha(&"a".repeat(40)));assert!(valid_sha(&"b".repeat(64)));assert!(!valid_sha("abc"));assert_eq!(normalize_origin("https://github.com/atto-lang/test.git").as_deref(),Some("atto-lang/test"));assert_eq!(normalize_origin("git@github.com:atto-lang/test.git").as_deref(),Some("atto-lang/test"));assert!(normalize_origin("https://evil.example/atto-lang/test.git").is_none());assert!(normalize_origin("atto-lang/test").is_none());}
 }
