@@ -1,7 +1,7 @@
 //! Local Git materializer. Creates local refs only; never pushes or changes remote refs.
 use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};
-use std::{collections::BTreeSet,env,error::Error,ffi::OsStr,fs,path::{Path,PathBuf},process::{Command,Output}};
+use std::{collections::{BTreeMap,BTreeSet},env,error::Error,ffi::OsStr,fs,path::{Path,PathBuf},process::{Command,Output}};
 #[derive(Debug,Deserialize,Serialize)]struct Manifest{manifest_sha256:String,body:Body}
 #[derive(Debug,Deserialize,Serialize)]struct Body{schema_version:u32,source_snapshot_collected_at:String,strategy:String,dry_run:bool,batches:Vec<Batch>,blocked:Vec<Blocked>}
 #[derive(Debug,Deserialize,Serialize)]struct Batch{index:usize,repository:String,base_sha:String,candidates:Vec<Candidate>}
@@ -28,6 +28,19 @@ fn batch_for(m:&Manifest,index:usize)->Result<&Batch,Box<dyn Error>>{
  for (i,c) in b.candidates.iter().enumerate(){for d in &c.depends_on{if d.repository==b.repository{if let Some(j)=b.candidates.iter().position(|x|x.pull_request==d.pull_request){if j>=i{return Err(err("dependency order is invalid"));}}}}}
  Ok(b)
 }
+fn validate_dependency_order(m:&Manifest,repository:&str,through:usize)->Result<(),Box<dyn Error>>{
+ let mut positions=BTreeMap::<(String,u64),(usize,usize)>::new();
+ for batch in &m.body.batches{for (position,c) in batch.candidates.iter().enumerate(){
+  if positions.insert((c.repository.clone(),c.pull_request),(batch.index,position)).is_some(){return Err(err("manifest repeats a PR across batches"));}
+ }}
+ for batch in m.body.batches.iter().filter(|b|b.repository==repository&&b.index<=through){
+  for (position,c) in batch.candidates.iter().enumerate(){for dep in &c.depends_on{
+   let dependency=positions.get(&(dep.repository.clone(),dep.pull_request)).ok_or_else(||err(format!("dependency absent from manifest: {}#{}",dep.repository,dep.pull_request)))?;
+   if *dependency>=(batch.index,position){return Err(err(format!("dependency is not ordered before {}#{}",c.repository,c.pull_request)));}
+  }}
+ }
+ Ok(())
+}
 fn norm(s:&str)->String{let mut x=s.trim().to_owned();for p in ["https://github.com/","http://github.com/","git@github.com:","ssh://git@github.com/"]{if let Some(r)=x.strip_prefix(p){x=r.to_owned();break;}}if let Some(r)=x.strip_suffix(".git"){x=r.to_owned();}x.trim_end_matches('/').to_ascii_lowercase()}
 fn ensure_clean(repo:&Path)->Result<(),Box<dyn Error>>{if !txt(repo,["status","--porcelain","--untracked-files=all"])?.is_empty(){return Err(err("working tree is dirty"));}Ok(())}
 fn ancestor(repo:&Path,base:&str,head:&str)->Result<(),Box<dyn Error>>{let s=Command::new("git").arg("-C").arg(repo).args(["merge-base","--is-ancestor",base,head]).status()?;if !s.success(){return Err(err(format!("PR head {head} is not descended from base {base}")));}Ok(())}
@@ -43,7 +56,7 @@ fn merge_one(w:&Path,c:&Candidate,r:&str,d:&str)->Result<String,Box<dyn Error>>{
  txt(w,["rev-parse","HEAD"])
 }
 fn materialize(repo:&Path,m:&Manifest,index:usize)->Result<Receipt,Box<dyn Error>>{
- let b=batch_for(m,index)?;ensure_clean(repo)?;
+ let b=batch_for(m,index)?;validate_dependency_order(m,&b.repository,index)?;ensure_clean(repo)?;
  let origin=txt(repo,["remote","get-url","origin"])?;
  if norm(&origin)!=norm(&b.repository){return Err(err(format!("origin {} does not match {}",origin,b.repository)));}
  let head=txt(repo,["rev-parse","HEAD"])?;if head!=b.base_sha{return Err(err("checkout HEAD differs from manifest base SHA"));}
