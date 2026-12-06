@@ -1,0 +1,32 @@
+# GitHub Adapter and SQLite Evidence
+
+## Configuration
+
+Set `GITHUB_TOKEN` (or `GH_TOKEN`) in the process environment. Use a fine-grained token with read access to pull requests, actions, and contents for discovery and evidence collection. Promotion PR creation needs pull-request write permission. Merge permission should remain separately controlled by branch protection and team policy.
+
+Never pass tokens as CLI arguments, write them to manifests, or include them in logs.
+
+## Commands
+
+```sh
+# Discover open PRs from a comma-separated repository list
+atto-integration github-discover --repos atto-lang/atto-source.rs,atto-lang/atto-source.java --out queue.json
+
+# Collect Actions job/step evidence for a candidate SHA into SQLite
+atto-integration github-evidence --repo atto-lang/atto-source.rs --sha <40-char-sha> --db .atto-integration/evidence.sqlite
+
+# View evidence-gate status
+atto-integration gate --repo atto-lang/atto-source.rs --sha <40-char-sha> --checks rust-tests,clippy --db .atto-integration/evidence.sqlite
+```
+
+Discovery is read-only. It captures open PR number, base/head branch and SHA, draft state, a best-effort approval signal from reviewer states, and mergeability when GitHub has calculated it. Review state is advisory; repository CODEOWNERS and required-review policies remain authoritative.
+
+Evidence collection reads workflow runs for the exact candidate SHA, then inspects their jobs and step summaries. A workflow job with zero executed steps is recorded as `NOT_EXECUTED`. A run with no jobs is also recorded as `NOT_EXECUTED`. A missing workflow run produces no receipt and therefore leaves required checks missing at the gate.
+
+SQLite uses WAL and FULL synchronous mode. Receipts are append-only; a later retry creates another receipt, preserving prior attempts.
+
+## Promotion safety
+
+The API provides a separate operation for opening a draft promotion PR from a tested candidate ref. It does not merge. A merge operation is exposed separately and refuses if the promotion PR is closed or its current head SHA differs from the expected candidate SHA. Before using it, callers must evaluate the exact-SHA SQLite gate and rely on protected-branch required checks / merge queue. Do not grant the discovery process merge permissions by default.
+
+GitHub does not offer a general multi-repository atomic transaction. Promote each repository under its own branch protection, then publish an ecosystem snapshot of exact resulting commit SHAs.

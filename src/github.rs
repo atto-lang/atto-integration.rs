@@ -1,0 +1,228 @@
+//! GitHub REST read adapter. Mutating operations are explicit methods and
+//! require a caller-supplied exact SHA; this module never reads credentials
+//! from files or logs authorization headers.
+
+use crate::{adapters::PullRequestSnapshot, evidence::{CheckReceipt, EvidenceOutcome}};
+use reqwest::blocking::Client;
+use reqwest::{Method, StatusCode};
+use serde_json::Value;
+use std::{collections::HashMap, env, thread, time::Duration};
+
+const API: &str = "https://api.github.com";
+
+#[derive(Clone)]
+pub struct GitHubClient {
+    client: Client,
+    token: String,
+}
+
+impl std::fmt::Debug for GitHubClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitHubClient").field("token", &"[REDACTED]").finish()
+    }
+}
+
+impl GitHubClient {
+    pub fn from_env() -> Result<Self, String> {
+        let token = env::var("GITHUB_TOKEN").or_else(|_| env::var("GH_TOKEN"))
+            .map_err(|_| "set GITHUB_TOKEN or GH_TOKEN with least-privilege repository access".to_string())?;
+        Self::new(token)
+    }
+
+    pub fn new(token: String) -> Result<Self, String> {
+        if token.trim().is_empty() { return Err("GitHub token must not be empty".into()); }
+        let client = Client::builder()
+            .user_agent("atto-integration/0.1")
+            .timeout(Duration::from_secs(30))
+            .build().map_err(|e| format!("build GitHub HTTP client: {e}"))?;
+        Ok(Self { client, token })
+    }
+
+    fn request_json(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value, String> {
+        let url = if path.starts_with("https://") { path.to_string() } else { format!("{API}{path}") };
+        let mut attempts = 0;
+        loop {
+            let mut request = self.client.request(method.clone(), &url)
+                .bearer_auth(&self.token)
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28");
+            if let Some(ref value) = body { request = request.json(value); }
+            let response = request.send().map_err(|e| format!("GitHub request failed: {e}"))?;
+            let status = response.status();
+            if (status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::FORBIDDEN)
+                && attempts < 2
+            {
+                let retry_after = response.headers().get("retry-after")
+                    .and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(2).min(30);
+                let remaining = response.headers().get("x-ratelimit-remaining")
+                    .and_then(|v| v.to_str().ok()).unwrap_or("");
+                if status == StatusCode::TOO_MANY_REQUESTS || remaining == "0" {
+                    attempts += 1;
+                    thread::sleep(Duration::from_secs(retry_after));
+                    continue;
+                }
+            }
+            let text = response.text().map_err(|e| format!("read GitHub response: {e}"))?;
+            let value: Value = serde_json::from_str(&text)
+                .map_err(|e| format!("GitHub returned non-JSON response ({status}): {e}; body: {}", text.chars().take(400).collect::<String>()))?;
+            if !status.is_success() {
+                let message = value.get("message").and_then(Value::as_str).unwrap_or("unknown API error");
+                return Err(format!("GitHub API {status}: {message}"));
+            }
+            return Ok(value);
+        }
+    }
+
+    fn paged_get(&self, path: &str) -> Result<Vec<Value>, String> {
+        let mut page = 1;
+        let mut all = Vec::new();
+        loop {
+            let separator = if path.contains('?') { '&' } else { '?' };
+            let url = format!("{path}{separator}per_page=100&page={page}");
+            let value = self.request_json(Method::GET, &url, None)?;
+            let items = value.as_array().ok_or_else(|| format!("expected JSON array from {url}"))?;
+            let count = items.len();
+            all.extend(items.iter().cloned());
+            if count < 100 { break; }
+            page += 1;
+            if page > 100 { return Err("pagination safety limit exceeded".into()); }
+        }
+        Ok(all)
+    }
+
+    pub fn list_open_pull_requests(&self, repository: &str) -> Result<Vec<PullRequestSnapshot>, String> {
+        validate_repository(repository)?;
+        let prs = self.paged_get(&format!("/repos/{repository}/pulls?state=open"))?;
+        let mut snapshots = Vec::new();
+        for pr in prs {
+            let number = pr.get("number").and_then(Value::as_u64).ok_or("PR missing number")?;
+            let base = pr.get("base").ok_or("PR missing base")?;
+            let head = pr.get("head").ok_or("PR missing head")?;
+            let reviews = self.paged_get(&format!("/repos/{repository}/pulls/{number}/reviews"))?;
+            let mut latest_by_reviewer: HashMap<String, String> = HashMap::new();
+            for review in reviews {
+                let reviewer = review.pointer("/user/login").and_then(Value::as_str).unwrap_or("").to_string();
+                let state = review.get("state").and_then(Value::as_str).unwrap_or("").to_ascii_uppercase();
+                if !reviewer.is_empty() && matches!(state.as_str(), "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED") {
+                    latest_by_reviewer.insert(reviewer, state);
+                }
+            }
+            let approved = latest_by_reviewer.values().any(|state| state == "APPROVED");
+            snapshots.push(PullRequestSnapshot {
+                repository: repository.to_string(),
+                number,
+                base_branch: base.get("ref").and_then(Value::as_str).unwrap_or("main").to_string(),
+                base_sha: base.get("sha").and_then(Value::as_str).unwrap_or("").to_string(),
+                head_sha: head.get("sha").and_then(Value::as_str).unwrap_or("").to_string(),
+                is_draft: pr.get("draft").and_then(Value::as_bool).unwrap_or(false),
+                approved,
+                mergeable: pr.get("mergeable").and_then(Value::as_bool),
+            });
+        }
+        snapshots.sort_by_key(|pr| pr.number);
+        Ok(snapshots)
+    }
+
+    pub fn collect_workflow_receipts(&self, repository: &str, candidate_sha: &str) -> Result<Vec<CheckReceipt>, String> {
+        validate_repository(repository)?;
+        validate_sha(candidate_sha)?;
+        let runs = self.paged_get(&format!("/repos/{repository}/actions/runs?head_sha={candidate_sha}&event=pull_request"))?;
+        let mut receipts = Vec::new();
+        for run in runs {
+            let run_sha = run.get("head_sha").and_then(Value::as_str).unwrap_or("");
+            if run_sha != candidate_sha { continue; }
+            let run_id = run.get("id").and_then(Value::as_u64).ok_or("workflow run missing id")?.to_string();
+            let workflow = run.get("name").and_then(Value::as_str).unwrap_or("workflow").to_string();
+            let jobs = self.paged_get(&format!("/repos/{repository}/actions/runs/{run_id}/jobs"))?;
+            if jobs.is_empty() {
+                receipts.push(receipt(repository, candidate_sha, &format!("{workflow}:no-jobs"), &run_id, EvidenceOutcome::NotExecuted, 0));
+                continue;
+            }
+            for job in jobs {
+                let job_name = job.get("name").and_then(Value::as_str).unwrap_or("unnamed-job");
+                let check_name = format!("{workflow}/{job_name}");
+                let steps = job.get("steps").and_then(Value::as_array).cloned().unwrap_or_default();
+                let executed = steps.iter().filter(|step| {
+                    step.get("status").and_then(Value::as_str).map(|s| s != "queued").unwrap_or(false)
+                }).count() as u32;
+                let conclusion = job.get("conclusion").and_then(Value::as_str).unwrap_or("");
+                let outcome = if executed == 0 {
+                    EvidenceOutcome::NotExecuted
+                } else if conclusion == "success" {
+                    EvidenceOutcome::Pass
+                } else if conclusion.is_empty() {
+                    EvidenceOutcome::NotExecuted
+                } else {
+                    EvidenceOutcome::Fail
+                };
+                receipts.push(receipt(repository, candidate_sha, &check_name, &run_id, outcome, executed));
+            }
+        }
+        Ok(receipts)
+    }
+
+    /// Open a promotion PR from an already-qualified candidate ref. This does
+    /// not merge it; branch protection and merge queue remain authoritative.
+    pub fn create_promotion_pull_request(
+        &self, repository: &str, candidate_ref: &str, base: &str, title: &str, body: &str
+    ) -> Result<Value, String> {
+        validate_repository(repository)?;
+        if candidate_ref.trim().is_empty() || base.trim().is_empty() { return Err("candidate ref and base must be non-empty".into()); }
+        self.request_json(Method::POST, &format!("/repos/{repository}/pulls"), Some(serde_json::json!({
+            "head": candidate_ref, "base": base, "title": title, "body": body, "draft": true
+        })))
+    }
+
+    /// Merge only the exact candidate PR head SHA supplied by the caller.
+    /// The caller must have independently evaluated the evidence gate first.
+    pub fn merge_promotion_pull_request(
+        &self, repository: &str, pr_number: u64, expected_head_sha: &str
+    ) -> Result<Value, String> {
+        validate_repository(repository)?;
+        validate_sha(expected_head_sha)?;
+        let pr = self.request_json(Method::GET, &format!("/repos/{repository}/pulls/{pr_number}"), None)?;
+        let actual_head = pr.pointer("/head/sha").and_then(Value::as_str).unwrap_or("");
+        let state = pr.get("state").and_then(Value::as_str).unwrap_or("");
+        if state != "open" { return Err(format!("promotion PR is not open (state={state})")); }
+        if actual_head != expected_head_sha {
+            return Err(format!("candidate head moved: expected {expected_head_sha}, found {actual_head}"));
+        }
+        self.request_json(Method::PUT, &format!("/repos/{repository}/pulls/{pr_number}/merge"), Some(serde_json::json!({
+            "sha": expected_head_sha, "merge_method": "squash"
+        })))
+    }
+}
+
+fn receipt(repository: &str, sha: &str, check: &str, run_id: &str, outcome: EvidenceOutcome, steps: u32) -> CheckReceipt {
+    CheckReceipt {
+        repository: repository.to_string(), candidate_sha: sha.to_string(),
+        check_name: check.to_string(), run_id: run_id.to_string(), outcome,
+        executed_steps: steps, recorded_at: chrono::Utc::now().to_rfc3339(), artifact_urls: Vec::new()
+    }
+}
+fn validate_repository(repository: &str) -> Result<(), String> {
+    let parts: Vec<_> = repository.split('/').collect();
+    if parts.len() != 2 || parts.iter().any(|p| p.is_empty() || p.contains(char::is_whitespace)) {
+        return Err("repository must be owner/name".into());
+    }
+    Ok(())
+}
+fn validate_sha(sha: &str) -> Result<(), String> {
+    if sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()) { Ok(()) }
+    else { Err("SHA must be 40 hexadecimal characters".into()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_malformed_repo_and_sha() {
+        assert!(validate_repository("atto-lang").is_err());
+        assert!(validate_sha("HEAD").is_err());
+    }
+    #[test]
+    fn parses_owner_repo() {
+        assert!(validate_repository("atto-lang/atto-source.rs").is_ok());
+    }
+}
