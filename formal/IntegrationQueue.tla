@@ -57,7 +57,7 @@ PublishCandidate ==
   /\ candidateRef = NoSha
   /\ candidateRef' = candidateSha
   /\ phase' = "BUILT"
-  /\ UNCHANGED <<mainSha, sourceHead, expectedHead, expectedBase, mainBase,
+  /\ UNCHANGED <<mainSha, initialMainSha, sourceHead, expectedHead, expectedBase, mainBase,
                   candidateSha, checks, approved, protected, bypass,
                   mergeGroupPassed>>
 
@@ -70,7 +70,7 @@ Qualify ==
   /\ protected
   /\ ~bypass
   /\ phase' = "QUALIFIED"
-  /\ UNCHANGED <<mainSha, sourceHead, expectedHead, expectedBase, mainBase,
+  /\ UNCHANGED <<mainSha, initialMainSha, sourceHead, expectedHead, expectedBase, mainBase,
                   candidateSha, candidateRef, checks, approved, protected,
                   bypass, mergeGroupPassed>>
 
@@ -83,7 +83,7 @@ Enqueue ==
   /\ protected
   /\ ~bypass
   /\ phase' = "ENQUEUED"
-  /\ UNCHANGED <<mainSha, sourceHead, expectedHead, expectedBase, mainBase,
+  /\ UNCHANGED <<mainSha, initialMainSha, sourceHead, expectedHead, expectedBase, mainBase,
                   candidateSha, candidateRef, checks, approved, protected,
                   bypass, mergeGroupPassed>>
 
@@ -98,7 +98,7 @@ Merge ==
   /\ mergeGroupPassed
   /\ mainSha' = candidateSha
   /\ phase' = "MERGED"
-  /\ UNCHANGED <<sourceHead, expectedHead, expectedBase, mainBase, candidateSha,
+  /\ UNCHANGED <<initialMainSha, sourceHead, expectedHead, expectedBase, mainBase, candidateSha,
                   candidateRef, checks, approved, protected, bypass,
                   mergeGroupPassed>>
 
