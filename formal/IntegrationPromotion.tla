@@ -71,7 +71,7 @@ RecordExecutedJobs ==
   /\ jobsExecuted' = TRUE
   /\ UNCHANGED <<target, expected, candidate, evidenceCandidate,
                    evidenceManifest, manifest, workflowHead, workflowOk,
-                   negativeOk, formalOk, qualified, approved, promoted,
+                   negativeOk, formalOk, qualified, approved, promoted, promotedOnce,
                    previousTarget, history>>
 
 RecordNegativeControl ==
