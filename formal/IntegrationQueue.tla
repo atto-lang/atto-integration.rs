@@ -10,6 +10,7 @@ ASSUME RequiredChecks # {}
 
 VARIABLES
   mainSha,
+  initialMainSha,
   sourceHead,
   expectedHead,
   expectedBase,
@@ -24,7 +25,7 @@ VARIABLES
   phase
 
 vars ==
-  <<mainSha, sourceHead, expectedHead, expectedBase, mainBase,
+  <<mainSha, initialMainSha, sourceHead, expectedHead, expectedBase, mainBase,
     candidateSha, candidateRef, checks, approved, protected, bypass,
     mergeGroupPassed, phase>>
 
@@ -36,18 +37,19 @@ ExactHeadAndBase ==
   /\ expectedBase = mainBase
 
 Init ==
-  /\ mainSha \in {ShaA, ShaB}
+  /\ initialMainSha \in {ShaA, ShaB}
+  /\ mainSha = initialMainSha
   /\ sourceHead \in {ShaA, ShaB}
   /\ expectedHead \in {ShaA, ShaB}
   /\ expectedBase \in {ShaA, ShaB}
   /\ mainBase \in {ShaA, ShaB}
   /\ candidateSha \in {ShaA, ShaB}
   /\ candidateRef = NoSha
-  /\ checks = [c \in RequiredChecks |-> "MISSING"]
-  /\ approved = FALSE
-  /\ protected = FALSE
-  /\ bypass = FALSE
-  /\ mergeGroupPassed = FALSE
+  /\ checks \in [RequiredChecks -> {"MISSING", "PASS", "FAIL"}]
+  /\ approved \in BOOLEAN
+  /\ protected \in BOOLEAN
+  /\ bypass \in BOOLEAN
+  /\ mergeGroupPassed \in BOOLEAN
   /\ phase = "DISCOVERED"
 
 PublishCandidate ==
@@ -104,6 +106,7 @@ Next == PublishCandidate \/ Qualify \/ Enqueue \/ Merge
 
 TypeOK ==
   /\ mainSha \in {ShaA, ShaB}
+  /\ initialMainSha \in {ShaA, ShaB}
   /\ candidateRef \in {NoSha, ShaA, ShaB}
   /\ phase \in {"DISCOVERED", "BUILT", "QUALIFIED", "ENQUEUED", "MERGED"}
 
@@ -122,8 +125,11 @@ CandidateRefNeverChangesAfterCreate ==
   phase \in {"BUILT", "QUALIFIED", "ENQUEUED", "MERGED"} =>
     candidateRef = candidateSha
 
-MainOnlyChangesAfterQualifiedMerge ==
-  phase # "MERGED" => mainSha # NoSha
+MainUnchangedUntilQualifiedMerge ==
+  phase # "MERGED" => mainSha = initialMainSha
+
+MainUpdatedOnlyToCandidate ==
+  phase = "MERGED" => mainSha = candidateSha
 
 Spec == Init /\ [][Next]_vars
 

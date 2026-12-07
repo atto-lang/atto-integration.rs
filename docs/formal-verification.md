@@ -24,7 +24,7 @@ The script enumerates all combinations of three required-check outcomes (missing
 
 ## TLA+ model
 
-`formal/IntegrationQueue.tla` describes the same state machine. `formal/IntegrationQueue.cfg` configures a finite two-SHA/two-check model for TLC. The TLA+ invariants cover type correctness, no unqualified enqueue, no merge before merge-group PASS, candidate-ref immutability, and trunk mutation only after qualified merge.
+`formal/IntegrationQueue.tla` describes the same state machine. `formal/IntegrationQueue.cfg` configures a finite two-SHA/two-check model for TLC. The TLA+ invariants cover type correctness, no unqualified enqueue, no merge before merge-group PASS, candidate-ref immutability, and trunk unchanged until the exact candidate is merged after qualification. Initial evidence/approval/branch-protection/merge-group states are nondeterministic so TLC explores both passing and failing traces.
 
 ## Proof boundary
 
