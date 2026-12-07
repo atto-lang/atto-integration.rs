@@ -10,9 +10,6 @@ on:
 permissions:
   contents: read
 
-# Keep one running validation per PR and the newest pending revision.
-# cancel-in-progress=false avoids cancelling a job halfway through a step;
-# GitHub may still replace an older pending run with the newest PR revision.
 concurrency:
   group: atto-integration-ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: false
@@ -27,14 +24,18 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Python invariant model
+        run: python3 scripts/check-integration-invariants.py
+      - name: Parity matrix validation
+        run: python3 scripts/check-parity-matrix.py
       - name: Candidate builder shell syntax
         run: bash -n scripts/build-candidate.sh
       - name: Candidate publication shell syntax
         run: bash -n scripts/publish-candidate-ref.sh
+      - name: Candidate builder integration tests
+        run: bash tests/build-candidate.test.sh
       - name: Candidate publication integration tests
         run: bash tests/publish-candidate-ref.test.sh
-      - name: Detached candidate builder integration tests
-        run: bash tests/build-candidate.test.sh
       - name: Format
         run: cargo fmt --all -- --check
       - name: Lint
