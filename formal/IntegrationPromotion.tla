@@ -29,7 +29,7 @@ VARIABLES target,
 vars == <<target, expected, candidate, evidenceCandidate,
           evidenceManifest, manifest, workflowHead, workflowOk,
           jobsExecuted, negativeOk, formalOk, qualified, approved,
-          promoted, previousTarget, history>>
+          promoted, promotedOnce, previousTarget, history>>
 
 Init ==
   /\ target = Base
@@ -78,14 +78,14 @@ RecordNegativeControl ==
   /\ negativeOk' = TRUE
   /\ UNCHANGED <<target, expected, candidate, evidenceCandidate,
                    evidenceManifest, manifest, workflowHead, workflowOk,
-                   jobsExecuted, formalOk, qualified, approved, promoted,
+                   jobsExecuted, formalOk, qualified, approved, promoted, promotedOnce,
                    previousTarget, history>>
 
 RecordFormalProof ==
   /\ formalOk' = TRUE
   /\ UNCHANGED <<target, expected, candidate, evidenceCandidate,
                    evidenceManifest, manifest, workflowHead, workflowOk,
-                   jobsExecuted, negativeOk, qualified, approved, promoted,
+                   jobsExecuted, negativeOk, qualified, approved, promoted, promotedOnce,
                    previousTarget, history>>
 
 Qualify ==
@@ -94,7 +94,7 @@ Qualify ==
   /\ qualified' = TRUE
   /\ UNCHANGED <<target, expected, candidate, evidenceCandidate,
                    evidenceManifest, manifest, workflowHead, workflowOk,
-                   jobsExecuted, negativeOk, formalOk, approved, promoted,
+                   jobsExecuted, negativeOk, formalOk, approved, promoted, promotedOnce,
                    previousTarget, history>>
 
 Approve ==
@@ -103,7 +103,7 @@ Approve ==
   /\ approved' = TRUE
   /\ UNCHANGED <<target, expected, candidate, evidenceCandidate,
                    evidenceManifest, manifest, workflowHead, workflowOk,
-                   jobsExecuted, negativeOk, formalOk, qualified, promoted,
+                   jobsExecuted, negativeOk, formalOk, qualified, promoted, promotedOnce,
                    previousTarget, history>>
 
 Promote ==
@@ -143,7 +143,7 @@ Rollback ==
   /\ approved' = FALSE
   /\ UNCHANGED <<expected, candidate, evidenceCandidate,
                    evidenceManifest, manifest, workflowHead, workflowOk,
-                   jobsExecuted, negativeOk, formalOk, qualified,
+                   jobsExecuted, negativeOk, formalOk, qualified, promotedOnce,
                    previousTarget, history>>
 
 Next ==
