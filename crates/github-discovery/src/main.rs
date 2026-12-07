@@ -226,10 +226,10 @@ fn parse_explicit_dependencies(body: &str, current_repository: &str) -> Vec<Depe
                 tail = tail.trim_start();
                 if let Some(rest) = tail.strip_prefix("pr ") { tail = rest.trim_start(); }
                 let token = tail.split_whitespace().next().unwrap_or_default().trim_start_matches('[').trim_start_matches('(');
-                let (repository, number_text) = if let Some((repo, number)) = token.rsplit_once('#') {
-                    (repo.to_owned(), number)
-                } else if let Some(number) = token.strip_prefix('#') {
+                let (repository, number_text) = if let Some(number) = token.strip_prefix('#') {
                     (current_repository.to_owned(), number)
+                } else if let Some((repo, number)) = token.rsplit_once('#') {
+                    (repo.to_owned(), number)
                 } else { break; };
                 if repository.split('/').count() == 2 && repository.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '/')) {
                     let digits: String = number_text.chars().take_while(|ch| ch.is_ascii_digit()).collect();
