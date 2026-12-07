@@ -39,6 +39,7 @@ ExactHeadAndBase ==
 Init ==
   /\ initialMainSha \in {ShaA, ShaB}
   /\ mainSha = initialMainSha
+  /\ mainBase = initialMainSha
   /\ sourceHead \in {ShaA, ShaB}
   /\ expectedHead \in {ShaA, ShaB}
   /\ expectedBase \in {ShaA, ShaB}
