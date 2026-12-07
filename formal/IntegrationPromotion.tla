@@ -123,6 +123,7 @@ Promote ==
                    jobsExecuted, negativeOk, formalOk, qualified, approved>>
 
 ConcurrentUpdate ==
+  /\ ~promoted
   /\ target # ConcurrentHead
   /\ target' = ConcurrentHead
   /\ UNCHANGED <<expected, candidate, evidenceCandidate,
