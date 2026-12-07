@@ -6,7 +6,6 @@ members = ["crates/atto-integration-core", "crates/dependency-graph", "crates/st
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/atto-lang/atto-integration.rs"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
