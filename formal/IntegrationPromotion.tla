@@ -22,6 +22,7 @@ VARIABLES target,
           qualified,
           approved,
           promoted,
+          promotedOnce,
           previousTarget,
           history
 
@@ -45,6 +46,7 @@ Init ==
   /\ qualified = FALSE
   /\ approved = FALSE
   /\ promoted = FALSE
+  /\ promotedOnce = FALSE
   /\ previousTarget = NoHead
   /\ history = <<>>
 
@@ -63,7 +65,7 @@ RecordWorkflowSuccess ==
   /\ UNCHANGED <<target, expected, candidate, evidenceCandidate,
                    evidenceManifest, manifest, jobsExecuted,
                    negativeOk, formalOk, qualified, approved, promoted,
-                   previousTarget, history>>
+                   promotedOnce, previousTarget, history>>
 
 RecordExecutedJobs ==
   /\ jobsExecuted' = TRUE
@@ -108,10 +110,12 @@ Promote ==
   /\ qualified
   /\ approved
   /\ ~promoted
+  /\ ~promotedOnce
   /\ target = expected
   /\ previousTarget' = target
   /\ target' = candidate
   /\ promoted' = TRUE
+  /\ promotedOnce' = TRUE
   /\ history' = Append(history,
        [oldTarget |-> target,
         expectedHead |-> expected,
@@ -123,13 +127,13 @@ Promote ==
                    jobsExecuted, negativeOk, formalOk, qualified, approved>>
 
 ConcurrentUpdate ==
-  /\ ~promoted
+  /\ ~promotedOnce
   /\ target # ConcurrentHead
   /\ target' = ConcurrentHead
   /\ UNCHANGED <<expected, candidate, evidenceCandidate,
                    evidenceManifest, manifest, workflowHead, workflowOk,
                    jobsExecuted, negativeOk, formalOk, qualified, approved,
-                   promoted, previousTarget, history>>
+                   promoted, promotedOnce, previousTarget, history>>
 
 Rollback ==
   /\ promoted
@@ -168,6 +172,7 @@ TypeOK ==
   /\ qualified \in BOOLEAN
   /\ approved \in BOOLEAN
   /\ promoted \in BOOLEAN
+  /\ promotedOnce \in BOOLEAN
   /\ previousTarget \in {NoHead, Base, Candidate, ConcurrentHead}
   /\ history \in Seq([oldTarget : {Base, Candidate, ConcurrentHead},
                        expectedHead : {Base, Candidate, ConcurrentHead},
