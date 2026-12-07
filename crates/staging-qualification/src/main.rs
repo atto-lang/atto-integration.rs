@@ -50,11 +50,16 @@ struct QualificationReport{
 }
 fn valid_sha(s:&str)->bool{(s.len()==40||s.len()==64)&&s.bytes().all(|b|b.is_ascii_hexdigit())}
 fn valid_repo(s:&str)->bool{s.split('/').count()==2&&s.split('/').all(|p|!p.is_empty()&&p.chars().all(|c|c.is_ascii_alphanumeric()||matches!(c,'-'|'_'|'.')))}
-fn select_latest<'a,T,F>(items:&'a[T],name:&str,select:F)->Option<&'a T>
-where F:Fn(&'a T)->(&'a str,u64){
- items.iter().filter(|item|select(*item).0==name).max_by(|a,b|{
-  let(ta,ia)=select(*a);let(tb,ib)=select(*b);ta.cmp(tb).then(ia.cmp(&ib))
- })
+fn latest_named<'a,T>(
+ items:&'a[T],
+ expected_name:&str,
+ name:impl Fn(&T)->&str,
+ created_at:impl Fn(&T)->&str,
+ id:impl Fn(&T)->u64,
+)->Option<&'a T>{
+ items.iter()
+  .filter(|item|name(item)==expected_name)
+  .max_by(|a,b|created_at(a).cmp(created_at(b)).then(id(a).cmp(&id(b))))
 }
 fn validate(candidate:&CandidateReceipt,evidence:&QualificationEvidence,policy:&Policy)->QualificationReport{
  let mut reasons=Vec::new();let mut qualified_workflows=Vec::new();
@@ -79,7 +84,7 @@ fn validate(candidate:&CandidateReceipt,evidence:&QualificationEvidence,policy:&
  let required_workflows=policy.required_workflows.get(&candidate.repository).cloned().unwrap_or_default();
  if required_workflows.is_empty(){reasons.push("NO_REQUIRED_WORKFLOW_POLICY".into());}
  for name in &required_workflows{
-  let latest=select_latest(&evidence.workflow_runs,name,|r|(r.created_at.as_str(),r.id));
+  let latest=latest_named(&evidence.workflow_runs,name,|r|r.name.as_str(),|r|r.created_at.as_str(),|r|r.id);
   let Some(run)=latest.filter(|r|r.head_sha==candidate.candidate_commit_sha) else{
    reasons.push(format!("REQUIRED_WORKFLOW_MISSING_OR_STALE:{name}"));continue;
   };
@@ -94,7 +99,7 @@ fn validate(candidate:&CandidateReceipt,evidence:&QualificationEvidence,policy:&
  let required_controls=policy.required_negative_controls.get(&candidate.repository).cloned().unwrap_or_default();
  if required_controls.is_empty(){reasons.push("NO_REQUIRED_NEGATIVE_CONTROL_POLICY".into());}
  for name in &required_controls{
-  let latest=select_latest(&evidence.negative_controls,name,|c|(c.created_at.as_str(),c.id));
+  let latest=latest_named(&evidence.negative_controls,name,|c|c.name.as_str(),|c|c.created_at.as_str(),|c|c.id);
   let Some(control)=latest.filter(|c|c.candidate_commit_sha==candidate.candidate_commit_sha) else{
    reasons.push(format!("NEGATIVE_CONTROL_MISSING_OR_STALE:{name}"));continue;
   };
@@ -106,7 +111,7 @@ fn validate(candidate:&CandidateReceipt,evidence:&QualificationEvidence,policy:&
 
  let required_formal=policy.required_formal_checks.get(&candidate.repository).cloned().unwrap_or_default();
  for name in &required_formal{
-  let latest=select_latest(&evidence.formal_checks,name,|f|(f.created_at.as_str(),f.id));
+  let latest=latest_named(&evidence.formal_checks,name,|f|f.name.as_str(),|f|f.created_at.as_str(),|f|f.id);
   let Some(check)=latest.filter(|f|f.subject_sha==candidate.candidate_commit_sha) else{
    reasons.push(format!("FORMAL_CHECK_MISSING_OR_STALE:{name}"));continue;
   };
@@ -148,6 +153,24 @@ mod tests{
  fn evidence()->QualificationEvidence{QualificationEvidence{schema_version:1,candidate_commit_sha:"c".repeat(40),candidate_tree_sha:"d".repeat(40),manifest_sha256:"a".repeat(64),workflow_runs:vec![workflow(1,&"c".repeat(40),"completed",Some("success"))],negative_controls:vec![control(1,&"c".repeat(40),"PASSED")],formal_checks:vec![formal(1,&"c".repeat(40),"PROVED")]}}
  fn policy()->Policy{Policy{required_workflows:BTreeMap::from([("atto-lang/atto-source.rs".into(),vec!["CI".into()])]),required_negative_controls:BTreeMap::from([("atto-lang/atto-source.rs".into(),vec!["negative-ownership".into()])]),required_formal_checks:BTreeMap::from([("atto-lang/atto-source.rs".into(),vec!["ownership-invariant".into()])])}}
  #[test]fn exact_candidate_with_all_evidence_qualifies(){let report=validate(&candidate(),&evidence(),&policy());assert_eq!(report.status,QualificationStatus::Qualified);assert!(!report.remote_promotion_allowed);}
+ #[test]fn wrong_evidence_names_do_not_satisfy_required_policy(){
+  let mut e=evidence();
+  e.workflow_runs[0].name="not-CI".into();
+  e.negative_controls[0].name="different-control".into();
+  e.formal_checks[0].name="different-proof".into();
+  let report=validate(&candidate(),&e,&policy());
+  assert!(report.reasons.iter().any(|r|r.contains("WORKFLOW_MISSING_OR_STALE")));
+  assert!(report.reasons.iter().any(|r|r.contains("NEGATIVE_CONTROL_MISSING_OR_STALE")));
+  assert!(report.reasons.iter().any(|r|r.contains("FORMAL_CHECK_MISSING_OR_STALE")));
+ }
+ #[test]fn later_wrong_name_record_does_not_mask_valid_required_evidence(){
+  let mut e=evidence();
+  let mut extra=workflow(2,&"0".repeat(40),"completed",Some("failure"));
+  extra.name="other-workflow".into();
+  e.workflow_runs.push(extra);
+  let report=validate(&candidate(),&e,&policy());
+  assert_eq!(report.status,QualificationStatus::Qualified);
+ }
  #[test]fn candidate_commit_mismatch_blocks(){let mut e=evidence();e.candidate_commit_sha="0".repeat(40);assert!(validate(&candidate(),&e,&policy()).reasons.contains(&"EVIDENCE_CANDIDATE_COMMIT_MISMATCH".into()));}
  #[test]fn stale_workflow_head_blocks(){let mut e=evidence();e.workflow_runs[0].head_sha="0".repeat(40);assert!(validate(&candidate(),&e,&policy()).reasons.iter().any(|r|r.contains("WORKFLOW_MISSING_OR_STALE")));}
  #[test]fn zero_step_job_blocks(){let mut e=evidence();e.workflow_runs[0].jobs[0].executed_steps=0;assert!(validate(&candidate(),&e,&policy()).reasons.iter().any(|r|r.contains("WORKFLOW_NOT_EXECUTED")));}
