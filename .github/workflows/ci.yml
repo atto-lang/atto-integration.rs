@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: atto-integration-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  rust:
+    name: Rust checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Python invariant model
+        run: python3 scripts/check-integration-invariants.py
+      - name: Parity matrix validation
+        run: python3 scripts/check-parity-matrix.py
+      - name: Candidate builder shell syntax
+        run: bash -n scripts/build-candidate.sh
+      - name: Candidate publication shell syntax
+        run: bash -n scripts/publish-candidate-ref.sh
+      - name: Candidate builder integration tests
+        run: bash tests/build-candidate.test.sh
+      - name: Candidate publication integration tests
+        run: bash tests/publish-candidate-ref.test.sh
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Lint
+        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Test
+        run: cargo test --all-targets --all-features

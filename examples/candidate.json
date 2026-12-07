@@ -1,0 +1,26 @@
+{
+  "schema_version":  1,
+  "batch_id": "example-rust-integration",
+  "candidates": [
+    {
+      "id": "rs-pr-1129",
+      "repository": "atto-lang/atto-source.rs",
+      "pull_request": 1129,
+      "base_branch": "main",
+      "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "head_sha": "1111111111111111111111111111111111111111",
+      "depends_on": [],
+      "labels": ["integration-candidate"]
+    },
+    {
+      "id": "rs-pr-1165",
+      "repository": "atto-lang/atto-source.rs",
+      "pull_request": 1165,
+      "base_branch": "main",
+      "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "head_sha": "2222222222222222222222222222222222222222",
+      "depends_on": ["rs-pr-1129"],
+      "labels": ["integration-candidate"]
+    }
+  ]
+}

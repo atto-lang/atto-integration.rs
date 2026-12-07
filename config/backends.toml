@@ -1,0 +1,13 @@
+# This matrix declares targets to orchestrate; it is not evidence of parity.
+[policy]
+canonical_branch = "main"
+target_branch_lifetime_hours = 48
+preferred_pr_lifetime_hours = 24
+default_batch_size = 5
+maximum_batch_size = 15
+require_exact_head = true
+zero_step_ci = "NOT_EXECUTED"
+allow_unverified_promotion = false
+
+[backends]
+tier1 = ["java", "rs", "llvm", "forge", "wasm", "net", "cranelift", "js", "wasmtime"]
