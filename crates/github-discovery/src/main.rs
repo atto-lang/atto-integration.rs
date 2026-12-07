@@ -220,7 +220,7 @@ fn parse_explicit_dependencies(body: &str, current_repository: &str) -> Vec<Depe
     let mut found = std::collections::BTreeSet::new();
     const PHRASES: [&str; 5] = ["stacked on ", "depends on ", "depends upon ", "requires pr ", "parent pr "];
     for line in body.lines() {
-        let lower = line.trim().trim_start_matches(|ch: char| matches!(ch, '*' | '#' | '>' | ' ')).to_ascii_lowercase();
+        let lower = line.trim().trim_start_matches(['*', '#', '>', ' ']).to_ascii_lowercase();
         for phrase in PHRASES {
             if let Some(mut tail) = lower.strip_prefix(phrase) {
                 tail = tail.trim_start();
