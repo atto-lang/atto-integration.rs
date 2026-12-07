@@ -284,7 +284,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     if args.len() < 2 { return Err("usage: atto-github-discover <config.json> <output.json>".into()); }
     let config: Config = serde_json::from_str(&fs::read_to_string(&args[0])?)?;
-    if config.repositories.is_empty() { return Err("config.repositories must not be empty".into()); }\n    if config.max_pull_requests_per_repository == 0 || config.max_pull_requests_per_repository > PER_PAGE * 10 { return Err("max_pull_requests_per_repository must be between 1 and 1000".into()); }
+    if config.repositories.is_empty() { return Err("config.repositories must not be empty".into()); }
+    if config.max_pull_requests_per_repository == 0 || config.max_pull_requests_per_repository > PER_PAGE * 10 { return Err("max_pull_requests_per_repository must be between 1 and 1000".into()); }
     let token = env::var("GITHUB_TOKEN").map_err(|_| "GITHUB_TOKEN environment variable is required")?;
     let github = Github::new(&token)?;
     let mut repositories = Vec::new();
