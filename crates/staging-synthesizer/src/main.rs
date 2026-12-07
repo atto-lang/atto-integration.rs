@@ -14,7 +14,7 @@ struct PullSnapshot {
  changed_paths:Vec<String>, explicit_dependencies:Vec<DependencyIdentity>, approved_reviewers:Vec<String>,
  workflow_runs:Vec<WorkflowSnapshot>,
 }
-#[derive(Debug, Deserialize, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct DependencyIdentity { repository:String, pull_request:u64 }
 #[derive(Debug, Deserialize)]
 struct WorkflowSnapshot { id:u64, name:String, status:String, conclusion:Option<String>, head_sha:String, created_at:String, jobs:Vec<JobSnapshot>, executed_steps:u32 }
