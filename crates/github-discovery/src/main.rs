@@ -264,17 +264,17 @@ impl Github {
             if raw_reviews != self.array_pages(&reviews_url, None).await? {
                 return Err("reviews changed during evidence collection".into());
             }
+            // A stable PR head alone is not proof of a stable paginated file list.
+            let again = self.array_pages(&files_url, None).await?;
+            if files != again {
+                return Err("changed-file inventory changed during collection".into());
+            }
             let refreshed: Value = self.get(&pull_url).await?.json().await?;
             if !same_pull_observation(&raw, &refreshed)
                 || refreshed["changed_files"].as_u64() != Some(changed_count)
                 || raw.get("mergeable") != refreshed.get("mergeable")
                 || raw.get("merged") != refreshed.get("merged") {
                 return Err("PR changed during evidence collection".into());
-            }
-            // A stable PR head alone is not proof of a stable paginated file list.
-            let again = self.array_pages(&files_url, None).await?;
-            if files != again {
-                return Err("changed-file inventory changed during collection".into());
             }
             let body = raw["body"].as_str().unwrap_or_default().to_owned();
             let explicit_dependencies = parse_explicit_dependencies(&body, encoded);
