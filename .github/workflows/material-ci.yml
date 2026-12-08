@@ -1,0 +1,19 @@
+name: Material CI classifier
+on:
+  pull_request:
+    paths:
+      - "evidence/**"
+      - ".github/workflows/material-ci.yml"
+  push:
+    branches: ["feat/integration-train-concurrent-qualification"]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Execute classifier controls
+        run: node evidence/material-ci.test.mjs
