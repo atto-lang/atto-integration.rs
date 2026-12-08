@@ -122,7 +122,7 @@ where
         .to_owned())
 }
 fn valid_sha(s: &str) -> bool {
-    (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+    atto_integration_core::validate_sha(s).is_ok()
 }
 fn digest(m: &Manifest) -> Result<(), Box<dyn Error>> {
     let actual = format!("{:x}", Sha256::digest(serde_json::to_vec(&m.body)?));
@@ -290,11 +290,43 @@ fn ensure_safe_git_config(repo: &Path) -> Result<(), Box<dyn Error>> {
     }
 }
 fn ensure_common_history(repo: &Path, base: &str, head: &str) -> Result<(), Box<dyn Error>> {
-    let merge_base = txt(repo, ["merge-base", base, head])?;
-    if !valid_sha(&merge_base) {
-        return Err(err(format!(
-            "no valid merge base for PR head {head} and base {base}"
-        )));
+    unique_merge_base(repo, base, head).map(|_| ())
+}
+fn unique_merge_base(repo: &Path, base: &str, head: &str) -> Result<String, Box<dyn Error>> {
+    if !valid_sha(base) || !valid_sha(head) {
+        return Err(err("invalid pinned Git identity"));
+    }
+    let raw = txt(repo, ["merge-base", "--all", base, head])?;
+    if !valid_sha(&raw) {
+        return Err(err("missing or ambiguous merge base"));
+    }
+    Ok(raw)
+}
+
+// Derive the PR's three-dot footprint from immutable objects. Disable rename
+// heuristics: a rename is a delete plus an add, so both paths are represented.
+// A reported copy source can conservatively fail equality until copy provenance
+// is independently verified. Never silently weaken the declared inventory.
+fn verify_changed_paths(repo: &Path, base: &str, head: &str, declared: &[String]) -> Result<(), Box<dyn Error>> {
+    if !valid_path_inventory(declared) {
+        return Err(err("invalid declared path inventory"));
+    }
+    let ancestor = unique_merge_base(repo, base, head)?;
+    let raw = git(repo, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames",
+        "--ignore-submodules=none", "--name-only", "-z", ancestor.as_str(), head, "--"])?.stdout;
+    if raw.is_empty() || raw.last() != Some(&0) {
+        return Err(err("empty or malformed Git path inventory"));
+    }
+    let actual = raw[..raw.len()-1].split(|b| *b == 0)
+        .map(|p| std::str::from_utf8(p).map(str::to_owned))
+        .collect::<Result<Vec<_>, _>>()?;
+    if !valid_path_inventory(&actual) {
+        return Err(err("invalid Git-derived path inventory"));
+    }
+    let actual: BTreeSet<_> = actual.into_iter().collect();
+    let declared: BTreeSet<_> = declared.iter().cloned().collect();
+    if actual != declared {
+        return Err(err("manifest path inventory differs from pinned Git objects"));
     }
     Ok(())
 }
@@ -453,7 +485,15 @@ fn materialize(repo: &Path, manifest: &Manifest, index: usize) -> Result<Receipt
     }
     let mut seen = BTreeSet::new();
     let mut refs = Vec::new();
+    let mut batch_indices = BTreeSet::new();
+    for entry in &manifest.body.batches {
+        if !batch_indices.insert(entry.index) {
+            return Err(err("duplicate manifest batch index"));
+        }
+    }
     for earlier in &batches {
+        // Every cumulative batch must satisfy the same structural guards.
+        batch_for(manifest, earlier.index)?;
         if earlier.base_sha != batch.base_sha {
             return Err(err("repository batches do not share a common base"));
         }
@@ -476,7 +516,9 @@ fn materialize(repo: &Path, manifest: &Manifest, index: usize) -> Result<Receipt
                 )));
             }
             ensure_common_history(repo, &batch.base_sha, &fetched)?;
-            refs.push(reference);
+            verify_changed_paths(repo, &batch.base_sha, &fetched, &candidate.changed_paths)?;
+            // Merge the immutable verified commit, not a mutable fetched ref.
+            refs.push(fetched);
         }
     }
     let worktree = create_worktree(repo, &batch.base_sha, &manifest.manifest_sha256, index)?;
@@ -727,6 +769,29 @@ mod tests {
         let nested = repo.join("nested");
         std::fs::create_dir_all(&nested).unwrap();
         assert!(ensure_checkout_root(&nested).is_err());
+    }
+    #[test]
+    fn git_footprint_uses_unique_merge_base_and_exact_rename_paths() {
+        let (_dir, repo) = init_repo();
+        let base = git_test(&repo, &["rev-parse", "HEAD"]);
+        git_test(&repo, &["checkout", "-qb", "feature"]);
+        git_test(&repo, &["mv", "base.txt", "new.txt"]);
+        fs::write(repo.join("with space.txt"), "new").unwrap();
+        git_test(&repo, &["add", "."]);
+        git_test(&repo, &["commit", "-qm", "rename"]);
+        let head = git_test(&repo, &["rev-parse", "HEAD"]);
+        git_test(&repo, &["checkout", "-q", "-"]);
+        fs::write(repo.join("base-only.txt"), "base update").unwrap();
+        git_test(&repo, &["add", "."]);
+        git_test(&repo, &["commit", "-qm", "advance base"]);
+        let advanced = git_test(&repo, &["rev-parse", "HEAD"]);
+        let paths = vec!["base.txt".into(), "new.txt".into(), "with space.txt".into()];
+        assert!(verify_changed_paths(&repo, &base, &head, &paths).is_ok());
+        assert!(verify_changed_paths(&repo, &advanced, &head, &paths).is_ok());
+        assert!(verify_changed_paths(&repo, &advanced, &head, &paths[1..]).is_err());
+        let mut extra = paths.clone(); extra.push("base-only.txt".into());
+        assert!(verify_changed_paths(&repo, &advanced, &head, &extra).is_err());
+        assert!(verify_changed_paths(&repo, &advanced, &head, &[]).is_err());
     }
     #[test]
     fn batch_rechecks_component_overlap_even_with_valid_digest() {
