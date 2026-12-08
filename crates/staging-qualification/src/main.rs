@@ -267,6 +267,15 @@ fn validate(
     if candidate.source_prs.is_empty() {
         reasons.push("SOURCE_PR_PROVENANCE_MISSING".into());
     }
+    if let Some(last) = candidate.source_prs.last() {
+        if last.merge_commit_sha != candidate.candidate_commit_sha {
+            reasons.push("SOURCE_PR_TAIL_COMMIT_MISMATCH".into());
+        }
+    }
+    let oid_width = candidate.candidate_commit_sha.len();
+    if candidate.base_sha.len() != oid_width || candidate.candidate_tree_sha.len() != oid_width {
+        reasons.push("MIXED_CANDIDATE_GIT_OBJECT_FORMAT".into());
+    }
     let mut source_ids = BTreeSet::new();
     for source in &candidate.source_prs {
         if source.repository != candidate.repository
@@ -274,6 +283,8 @@ fn validate(
             || source.number == 0
             || !valid_sha(&source.head_sha)
             || !valid_sha(&source.merge_commit_sha)
+            || source.head_sha.len() != oid_width
+            || source.merge_commit_sha.len() != oid_width
         {
             reasons.push(format!(
                 "INVALID_SOURCE_PR_PROVENANCE:{}#{}",
@@ -562,7 +573,7 @@ mod tests {
                 repository: "atto-lang/atto-source.rs".into(),
                 number: 10,
                 head_sha: "e".repeat(40),
-                merge_commit_sha: "f".repeat(40),
+                merge_commit_sha: "c".repeat(40),
             }],
             local_only: true,
             pushed: false,
@@ -715,10 +726,9 @@ mod tests {
     fn zero_step_job_blocks() {
         let mut e = evidence();
         e.workflow_runs[0].jobs[0].executed_steps = 0;
-        assert!(validate(&candidate(), &e, &policy())
-            .reasons
-            .iter()
-            .any(|r| r.contains("WORKFLOW_NOT_EXECUTED")));
+        let report = validate(&candidate(), &e, &policy());
+        assert_eq!(report.status, QualificationStatus::Blocked);
+        assert!(report.reasons.iter().any(|r| r.contains("REQUIRED_MATERIAL_STEPS_NOT_VERIFIED")));
     }
     #[test]
     fn empty_jobs_block() {
@@ -838,6 +848,24 @@ mod tests {
             validate(&c, &evidence(), &policy()).status,
             QualificationStatus::Blocked
         );
+    }
+    #[test]
+    fn source_tail_and_object_format_are_bound() {
+        let mut c = candidate();
+        c.source_prs[0].merge_commit_sha = "f".repeat(40);
+        let report = validate(&c, &evidence(), &policy());
+        assert_eq!(report.status, QualificationStatus::Blocked);
+        assert!(report.reasons.contains(&"SOURCE_PR_TAIL_COMMIT_MISMATCH".into()));
+        let mut c = candidate();
+        c.candidate_tree_sha = "d".repeat(64);
+        let mut e = evidence();
+        e.candidate_tree_sha = c.candidate_tree_sha.clone();
+        let report = validate(&c, &e, &policy());
+        assert_eq!(report.status, QualificationStatus::Blocked);
+        assert!(report.reasons.contains(&"MIXED_CANDIDATE_GIT_OBJECT_FORMAT".into()));
+        let mut c = candidate();
+        c.source_prs[0].head_sha = "e".repeat(64);
+        assert_eq!(validate(&c, &evidence(), &policy()).status, QualificationStatus::Blocked);
     }
     #[test]
     fn timestamp_calendar_controls() {
