@@ -19,14 +19,20 @@ pub struct ChangeCandidate {
 }
 impl ChangeCandidate {
     pub fn validate(&self) -> Result<(), CandidateError> {
-        if self.id.trim().is_empty() { return Err(CandidateError::EmptyId); }
+        if self.id.trim().is_empty() {
+            return Err(CandidateError::EmptyId);
+        }
         if !self.repository.contains('/') || self.repository.starts_with('/') {
             return Err(CandidateError::InvalidRepository(self.repository.clone()));
         }
-        if self.pull_request == 0 { return Err(CandidateError::InvalidPullRequest); }
+        if self.pull_request == 0 {
+            return Err(CandidateError::InvalidPullRequest);
+        }
         validate_sha(&self.base_sha).map_err(|_| CandidateError::InvalidBaseSha)?;
         validate_sha(&self.head_sha).map_err(|_| CandidateError::InvalidHeadSha)?;
-        if self.base_sha == self.head_sha { return Err(CandidateError::UnchangedHead); }
+        if self.base_sha == self.head_sha {
+            return Err(CandidateError::UnchangedHead);
+        }
         let mut seen = BTreeSet::new();
         if self.depends_on.iter().any(|item| !seen.insert(item)) {
             return Err(CandidateError::DuplicateDependency);
@@ -37,23 +43,58 @@ impl ChangeCandidate {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidSha;
 pub fn validate_sha(value: &str) -> Result<(), InvalidSha> {
-    if (value.len() == 40 || value.len() == 64) && value.bytes().all(|b| b.is_ascii_hexdigit()) { Ok(()) } else { Err(InvalidSha) }
+    if (value.len() == 40 || value.len() == 64) && value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(())
+    } else {
+        Err(InvalidSha)
+    }
 }
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CandidateError {
-    #[error("candidate id must not be empty")] EmptyId,
-    #[error("repository must be owner/name: {0}")] InvalidRepository(String),
-    #[error("pull request number must be positive")] InvalidPullRequest,
-    #[error("invalid full base SHA")] InvalidBaseSha,
-    #[error("invalid full head SHA")] InvalidHeadSha,
-    #[error("base and head SHAs are identical")] UnchangedHead,
-    #[error("duplicate dependency")] DuplicateDependency,
+    #[error("candidate id must not be empty")]
+    EmptyId,
+    #[error("repository must be owner/name: {0}")]
+    InvalidRepository(String),
+    #[error("pull request number must be positive")]
+    InvalidPullRequest,
+    #[error("invalid full base SHA")]
+    InvalidBaseSha,
+    #[error("invalid full head SHA")]
+    InvalidHeadSha,
+    #[error("base and head SHAs are identical")]
+    UnchangedHead,
+    #[error("duplicate dependency")]
+    DuplicateDependency,
 }
 #[cfg(test)]
 mod tests {
- use super::*;
- fn sample()->ChangeCandidate { ChangeCandidate{id:"pr-1".into(),repository:"atto-lang/atto-source.rs".into(),pull_request:1,base_sha:"a".repeat(40),head_sha:"b".repeat(40),depends_on:vec![],changed_paths:vec!["src/lib.rs".into()],required_backends:vec![]} }
- #[test] fn valid_candidate(){assert!(sample().validate().is_ok());}
- #[test] fn rejects_abbreviated_sha(){let mut c=sample();c.head_sha="abc".into();assert_eq!(c.validate(),Err(CandidateError::InvalidHeadSha));}
- #[test] fn rejects_duplicate_dependencies(){let mut c=sample();c.depends_on=vec!["x".into(),"x".into()];assert_eq!(c.validate(),Err(CandidateError::DuplicateDependency));}
+    use super::*;
+    fn sample() -> ChangeCandidate {
+        ChangeCandidate {
+            id: "pr-1".into(),
+            repository: "atto-lang/atto-source.rs".into(),
+            pull_request: 1,
+            base_sha: "a".repeat(40),
+            head_sha: "b".repeat(40),
+            depends_on: vec![],
+            changed_paths: vec!["src/lib.rs".into()],
+            required_backends: vec![],
+        }
+    }
+    #[test]
+    fn valid_candidate() {
+        assert!(sample().validate().is_ok());
+    }
+    #[test]
+    fn rejects_abbreviated_sha() {
+        let mut c = sample();
+        c.head_sha = "abc".into();
+        assert_eq!(c.validate(), Err(CandidateError::InvalidHeadSha));
+    }
+    #[test]
+    fn rejects_duplicate_dependencies() {
+        let mut c = sample();
+        c.depends_on = vec!["x".into(), "x".into()];
+        assert_eq!(c.validate(), Err(CandidateError::DuplicateDependency));
+    }
 }
