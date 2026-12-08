@@ -86,7 +86,15 @@ fn err(s: impl Into<String>) -> Box<dyn Error> {
 }
 fn command(repo: &Path) -> Command {
     let mut c = Command::new("git");
-    c.arg("-C")
+    // Object identity must not be redirected by replace refs or inherited
+    // Git environment overrides. Preserve ordinary transport credentials.
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            c.env_remove(key);
+        }
+    }
+    c.env("GIT_NO_REPLACE_OBJECTS", "1");
+    c.arg("--no-replace-objects").arg("-C")
         .arg(repo)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env(
@@ -461,6 +469,14 @@ fn materialize(repo: &Path, manifest: &Manifest, index: usize) -> Result<Receipt
     validate_dependency_order(manifest, &batch.repository, index)?;
     ensure_safe_git_config(repo)?;
     ensure_checkout_root(repo)?;
+    // Legacy grafts alter parent traversal even with replacements disabled.
+    let grafts = txt(repo, ["rev-parse", "--path-format=absolute", "--git-path", "info/grafts"])?;
+    if Path::new(&grafts).exists() {
+        return Err(err("legacy Git grafts are unsupported for exact ancestry"));
+    }
+    if txt(repo, ["rev-parse", "--is-shallow-repository"])? != "false" {
+        return Err(err("shallow repository cannot establish exact ancestry"));
+    }
     ensure_clean(repo)?;
     let origin = txt(repo, ["remote", "get-url", "origin"])?;
     let expected_origin = batch.repository.to_ascii_lowercase();
@@ -733,6 +749,18 @@ mod tests {
             &repo,
             &["worktree", "remove", "--force", work.to_str().unwrap()],
         );
+    }
+    #[test]
+    fn pinned_tree_ignores_replacement_objects() {
+        let (_dir, repo) = init_repo();
+        let original = git_test(&repo, &["rev-parse", "HEAD"]);
+        let tree = git_test(&repo, &["rev-parse", "HEAD^{tree}"]);
+        fs::write(repo.join("base.txt"), "replacement\n").unwrap();
+        git_test(&repo, &["add", "."]);
+        git_test(&repo, &["commit", "-qm", "replacement"]);
+        let replacement = git_test(&repo, &["rev-parse", "HEAD"]);
+        git_test(&repo, &["replace", &original, &replacement]);
+        assert_eq!(txt(&repo, ["rev-parse", &format!("{original}^{{tree}}")]).unwrap(), tree);
     }
     #[test]
     fn rejects_executable_local_git_settings() {
