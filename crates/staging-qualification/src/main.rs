@@ -73,6 +73,41 @@ struct StepEvidence {
     name: String,
     status: String,
     conclusion: Option<String>,
+    #[serde(default)]
+    checkout: Option<CheckoutEvidence>,
+}
+// A trusted collector must verify the actual observation against the provider's
+// attempt/job logs and the reviewed material-step wrapper. These fields alone
+// are not attestation authentication or proof of isolation during execution.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckoutEvidence {
+    run_id: u64,
+    run_attempt: u32,
+    job_id: u64,
+    runner_id: u64,
+    step_number: u32,
+    before_commit: String,
+    before_tree: String,
+    after_commit: String,
+    after_tree: String,
+    before_clean: bool,
+    after_clean: bool,
+    manifest_sha256: String,
+    evidence_sha256: String,
+}
+fn checkout_ok(step: &StepEvidence, job: &JobEvidence, candidate: &CandidateReceipt) -> bool {
+    step.checkout.as_ref().is_some_and(|w|
+        w.run_id == job.run_id && w.run_attempt == job.run_attempt
+        && w.job_id == job.id && w.runner_id == job.runner_id
+        && w.step_number == step.number
+        && w.before_commit == candidate.candidate_commit_sha
+        && w.after_commit == candidate.candidate_commit_sha
+        && w.before_tree == candidate.candidate_tree_sha
+        && w.after_tree == candidate.candidate_tree_sha
+        && w.before_clean && w.after_clean
+        && w.manifest_sha256 == candidate.manifest_sha256
+        && w.evidence_sha256.len() == 64 && valid_sha(&w.evidence_sha256))
 }
 #[derive(Debug, Deserialize)]
 struct NegativeControl {
@@ -131,7 +166,7 @@ struct QualificationReport {
     remote_promotion_allowed: bool,
 }
 // This is structural evidence only; the caller must authenticate the workflow and policy.
-fn material_steps_ok(job: &JobEvidence, required: &[String]) -> bool {
+fn material_steps_ok(job: &JobEvidence, required: &[String], candidate: &CandidateReceipt) -> bool {
     if required.is_empty() || !unique_nonempty_names(required) || job.steps.is_empty() {
         return false;
     }
@@ -153,7 +188,8 @@ fn material_steps_ok(job: &JobEvidence, required: &[String]) -> bool {
     }
     required.iter().all(|name| {
         let mut matches = job.steps.iter().filter(|s| &s.name == name);
-        matches.next().is_some_and(|s| s.conclusion.as_deref() == Some("success"))
+        matches.next().is_some_and(|s| s.conclusion.as_deref() == Some("success")
+            && checkout_ok(s, job, candidate))
             && matches.next().is_none()
     })
 }
@@ -304,7 +340,7 @@ fn validate(
             ));
         }
     }
-    if evidence.schema_version != 3 {
+    if evidence.schema_version != 4 {
         reasons.push("UNSUPPORTED_QUALIFICATION_EVIDENCE_SCHEMA".into());
     }
     if evidence.candidate_commit_sha != candidate.candidate_commit_sha {
@@ -407,7 +443,7 @@ fn validate(
         };
         if material_policy.len() != expected_jobs.len()
             || !run.jobs.iter().all(|job| material_policy.get(&job.name)
-                .is_some_and(|required| material_steps_ok(job, required)))
+                .is_some_and(|required| material_steps_ok(job, required, candidate)))
         {
             reasons.push(format!("REQUIRED_MATERIAL_STEPS_NOT_VERIFIED:{name}"));
             continue;
@@ -599,12 +635,19 @@ mod tests {
             pushed: false,
         }
     }
-    fn test_steps(count: u32) -> Vec<StepEvidence> {
+    fn test_steps(count: u32, run_id: u64, job_id: u64, sha: &str) -> Vec<StepEvidence> {
         (1..=count).map(|number| StepEvidence {
             number,
             name: if number == 1 { "Execute tests".into() } else { format!("Other {number}") },
             status: "completed".into(),
             conclusion: Some("success".into()),
+            checkout: Some(CheckoutEvidence {
+                run_id, run_attempt: 1, job_id, runner_id: 42, step_number: number,
+                before_commit: sha.into(), after_commit: sha.into(),
+                before_tree: "d".repeat(40), after_tree: "d".repeat(40),
+                before_clean: true, after_clean: true,
+                manifest_sha256: "a".repeat(64), evidence_sha256: "8".repeat(64),
+            }),
         }).collect()
     }
     fn workflow(id: u64, sha: &str, status: &str, conclusion: Option<&str>) -> WorkflowRun {
@@ -629,7 +672,7 @@ mod tests {
                 status: "completed".into(),
                 conclusion: Some("success".into()),
                 executed_steps: 3,
-                steps: test_steps(3),
+                steps: test_steps(3, id, id * 10 + 9, sha),
             }],
         }
     }
@@ -661,7 +704,7 @@ mod tests {
     }
     fn evidence() -> QualificationEvidence {
         QualificationEvidence {
-            schema_version: 3,
+            schema_version: 4,
             candidate_commit_sha: "c".repeat(40),
             candidate_tree_sha: "d".repeat(40),
             manifest_sha256: "a".repeat(64),
@@ -847,7 +890,7 @@ mod tests {
             status: "completed".into(),
             conclusion: Some("success".into()),
             executed_steps: 1,
-            steps: test_steps(1),
+            steps: test_steps(1, 1, 19, &"c".repeat(40)),
         });
         assert_eq!(
             validate(&candidate(), &e, &policy()).status,
@@ -1007,7 +1050,7 @@ mod tests {
                                 let run = &mut e.workflow_runs[0];
                                 run.jobs[0].name = names[first].into();
                                 run.jobs[0].executed_steps = first_steps;
-                                run.jobs[0].steps = test_steps(first_steps);
+                                run.jobs[0].steps = test_steps(first_steps, 1, 19, &"c".repeat(40));
                                 run.jobs.push(JobEvidence {
                                     id: if replay { 19 } else { 20 },
                                     run_id: 1,
@@ -1018,7 +1061,7 @@ mod tests {
                                     status: "completed".into(),
                                     conclusion: Some("success".into()),
                                     executed_steps: second_steps,
-                                    steps: test_steps(second_steps),
+                                    steps: test_steps(second_steps, 1, if replay { 19 } else { 20 }, &"c".repeat(40)),
                                 });
                                 run.executed_steps = total;
                                 let expected = ((first == 0 && second == 1)
@@ -1081,6 +1124,9 @@ mod tests {
         assert_eq!(report.status, QualificationStatus::Blocked);
         assert!(report.reasons.iter().any(|r| r == "JOB_WORKFLOW_ATTEMPT_MISMATCH:1"));
         e.workflow_runs[0].jobs[0].run_attempt = 2;
+        for step in &mut e.workflow_runs[0].jobs[0].steps {
+            step.checkout.as_mut().unwrap().run_attempt = 2;
+        }
         assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Qualified);
         e.workflow_runs[0].jobs[0].run_id = 2;
         assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
@@ -1105,6 +1151,34 @@ mod tests {
         e.workflow_runs[0].jobs[0].head_sha = "c".repeat(40);
         assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Qualified);
         e.schema_version = 2;
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+    }
+    #[test]
+    fn checkout_observations_are_bound_to_material_step_and_tree() {
+        for variant in 0..15 {
+            let mut e = evidence();
+            let step = &mut e.workflow_runs[0].jobs[0].steps[0];
+            if variant == 0 { step.checkout = None; }
+            else {
+                let w = step.checkout.as_mut().unwrap();
+                match variant {
+                    1 => w.run_id = 2, 2 => w.run_attempt = 2,
+                    3 => w.job_id = 20, 4 => w.runner_id = 43,
+                    5 => w.step_number = 2, 6 => w.before_commit = "b".repeat(40),
+                    7 => w.after_commit = "b".repeat(40), 8 => w.before_tree = "e".repeat(40),
+                    9 => w.after_tree = "e".repeat(40), 10 => w.before_clean = false,
+                    11 => w.after_clean = false, 12 => w.manifest_sha256 = "f".repeat(64),
+                    13 => w.evidence_sha256 = "8".repeat(40),
+                    14 => w.evidence_sha256 = "0".repeat(64),
+                    _ => unreachable!(),
+                }
+            }
+            assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        }
+        let mut e = evidence();
+        e.workflow_runs[0].jobs[0].steps[1].checkout = None;
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Qualified);
+        e.schema_version = 3;
         assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
     }
     #[test]
