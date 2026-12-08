@@ -1,13 +1,14 @@
 name: CI
 on:
   pull_request:
+  merge_group:
   push:
     branches: [main, "feat/**"]
 permissions:
   contents: read
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   rust:
     runs-on: ubuntu-latest
@@ -17,7 +18,7 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all
+      - run: cargo fmt --all -- --check
         name: Format
       - run: cargo clippy --workspace --all-targets -- -D warnings
         name: Clippy
