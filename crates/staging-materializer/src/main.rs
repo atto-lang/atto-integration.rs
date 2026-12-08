@@ -390,19 +390,111 @@ fn safe_subject(title: &str) -> String {
         .collect::<String>();
     normalized.split_whitespace().collect::<Vec<_>>().join(" ")
 }
+// Explicit operator-supplied resolution. This is not reviewer authentication,
+// an automatic semantic proof, or remote promotion authority.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewedResolution {
+    manifest_sha256: String,
+    repository: String,
+    pull_request: u64,
+    prior_tree: String,
+    incoming_head: String,
+    files: Vec<ReviewedFile>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewedFile {
+    path: String,
+    mode: String,
+    base: String,
+    ours: String,
+    theirs: String,
+    resolved: String,
+}
+
+fn apply_reviewed_content(worktree: &Path, candidate: &Candidate, reference: &str,
+    digest: &str, plan: &ReviewedResolution) -> Result<(), Box<dyn Error>> {
+    if plan.manifest_sha256 != digest || plan.repository != candidate.repository
+        || plan.pull_request != candidate.pull_request || plan.incoming_head != candidate.head_sha
+        || reference != candidate.head_sha || !valid_sha(reference)
+        || txt(worktree, ["rev-parse", "HEAD^{tree}"])? != plan.prior_tree
+        || txt(worktree, ["rev-parse", "--verify", "MERGE_HEAD"])? != reference {
+        return Err(err("reviewed resolution identity mismatch"));
+    }
+    let paths: Vec<_> = plan.files.iter().map(|f| f.path.clone()).collect();
+    if !valid_path_inventory(&paths) { return Err(err("invalid resolution paths")); }
+    // NUL-delimited stage data. Do not infer paths from human-readable conflict messages.
+    let raw = git(worktree, ["ls-files", "--unmerged", "-z"])?.stdout;
+    if raw.is_empty() || raw.last() != Some(&0) { return Err(err("missing conflict stages")); }
+    let mut actual = BTreeMap::<String, BTreeMap<u8, (String,String)>>::new();
+    for row in raw[..raw.len()-1].split(|b| *b == 0) {
+        let row = std::str::from_utf8(row)?;
+        let (meta, path) = row.split_once('\t').ok_or("malformed conflict stage")?;
+        let fields: Vec<_> = meta.split(' ').collect();
+        if fields.len() != 3 || !matches!(fields[0], "100644" | "100755")
+            || !valid_sha(fields[1]) { return Err(err("unsupported conflict entry")); }
+        let stage = fields[2].parse::<u8>()?;
+        if !(1..=3).contains(&stage) || actual.entry(path.to_owned()).or_default()
+            .insert(stage, (fields[0].into(),fields[1].into())).is_some() {
+            return Err(err("duplicate or invalid conflict stage"));
+        }
+    }
+    if actual.len() != plan.files.len() { return Err(err("incomplete conflict roster")); }
+    // Validate every resolution before touching the index. Only same-mode,
+    // regular-file three-stage conflicts are supported by this adapter.
+    for file in &plan.files {
+        let stages = actual.get(&file.path).ok_or("resolution path not conflicted")?;
+        if stages.len()!=3 || !matches!(file.mode.as_str(),"100644"|"100755")
+            || !valid_sha(&file.resolved) || file.resolved.len()!=reference.len() {
+            return Err(err("unsupported conflict shape"));
+        }
+        for (stage, oid) in [(1,&file.base),(2,&file.ours),(3,&file.theirs)] {
+            if stages.get(&stage) != Some(&(file.mode.clone(),oid.clone())) {
+                return Err(err("reviewed conflict stage mismatch"));
+            }
+        }
+        if txt(worktree, ["cat-file", "-t", file.resolved.as_str()])? != "blob" {
+            return Err(err("resolution object is not a blob"));
+        }
+    }
+    for file in &plan.files {
+        git(worktree, ["update-index", "--add", "--cacheinfo", file.mode.as_str(),
+            file.resolved.as_str(), file.path.as_str()])?;
+        git(worktree, ["checkout-index", "--force", "--", file.path.as_str()])?;
+    }
+    if !git(worktree, ["ls-files", "--unmerged", "-z"])?.stdout.is_empty() {
+        return Err(err("unresolved stages remain"));
+    }
+    Ok(())
+}
+
 fn merge_one(
     worktree: &Path,
     candidate: &Candidate,
     reference: &str,
     digest: &str,
+    resolution: Option<&ReviewedResolution>,
 ) -> Result<String, Box<dyn Error>> {
     let before = txt(worktree, ["rev-parse", "HEAD"])?;
     let subject = safe_subject(&candidate.title);
-    let message=format!("Integrate {}#{}: {}\n\nAtto-Source-Repository: {}\nAtto-Source-PR: #{}\nAtto-Source-Head: {}\nAtto-Integration-Manifest: {}\n",candidate.repository,candidate.pull_request,subject,candidate.repository,candidate.pull_request,candidate.head_sha,digest);
+    let mut message=format!("Integrate {}#{}: {}\n\nAtto-Source-Repository: {}\nAtto-Source-PR: #{}\nAtto-Source-Head: {}\nAtto-Integration-Manifest: {}\n",candidate.repository,candidate.pull_request,subject,candidate.repository,candidate.pull_request,candidate.head_sha,digest);
     let output = command(worktree)
         .args(["merge", "--no-commit", "--no-ff", "--no-edit", reference])
         .output()?;
     if !output.status.success() {
+        if let Some(plan) = resolution {
+            if let Err(error) = apply_reviewed_content(worktree, candidate, reference, digest, plan) {
+                abort_merge(worktree);
+                return Err(error);
+            }
+            message.push_str("Atto-Resolution-Adapter: reviewed-content-v1\n");
+            for file in &plan.files {
+                // Avoid newline injection in commit metadata; bind path bytes by hash.
+                message.push_str(&format!("Atto-Resolution-Blob: {:x} {} {} {} {}\n",
+                    Sha256::digest(file.path.as_bytes()), file.base, file.ours, file.theirs, file.resolved));
+            }
+        } else {
         let conflicts = command(worktree)
             .args(["diff", "--name-only", "--diff-filter=U"])
             .output()?;
@@ -419,6 +511,10 @@ fn merge_one(
                 &paths
             }
         )));
+        }
+    } else if resolution.is_some() {
+        abort_merge(worktree);
+        return Err(err("reviewed resolution supplied for a clean merge"));
     }
     // A successful --no-commit merge leaves HEAD unchanged. MERGE_HEAD distinguishes it from a no-op.
     let merge_head = command(worktree)
@@ -464,7 +560,7 @@ fn remove_worktree(repo: &Path, path: &Path) -> Result<(), Box<dyn Error>> {
     )?;
     Ok(())
 }
-fn materialize(repo: &Path, manifest: &Manifest, index: usize) -> Result<Receipt, Box<dyn Error>> {
+fn materialize(repo: &Path, manifest: &Manifest, index: usize, resolution: Option<&ReviewedResolution>) -> Result<Receipt, Box<dyn Error>> {
     let batch = batch_for(manifest, index)?;
     validate_dependency_order(manifest, &batch.repository, index)?;
     ensure_safe_git_config(repo)?;
@@ -541,13 +637,18 @@ fn materialize(repo: &Path, manifest: &Manifest, index: usize) -> Result<Receipt
     let result = (|| -> Result<(String, String, Vec<SourcePr>), Box<dyn Error>> {
         let mut sources = Vec::new();
         let mut cursor = 0usize;
+        let mut used_resolution = false;
         for earlier in &batches {
             for candidate in &earlier.candidates {
+                let selected = resolution.filter(|r| r.repository == candidate.repository
+                    && r.pull_request == candidate.pull_request);
+                if selected.is_some() { used_resolution = true; }
                 let merge_commit = merge_one(
                     &worktree,
                     candidate,
                     &refs[cursor],
                     &manifest.manifest_sha256,
+                    selected,
                 )?;
                 sources.push(SourcePr {
                     repository: candidate.repository.clone(),
@@ -557,6 +658,9 @@ fn materialize(repo: &Path, manifest: &Manifest, index: usize) -> Result<Receipt
                 });
                 cursor += 1;
             }
+        }
+        if resolution.is_some() && !used_resolution {
+            return Err(err("reviewed resolution did not match a candidate"));
         }
         Ok((
             txt(&worktree, ["rev-parse", "HEAD"])?,
@@ -614,15 +718,18 @@ fn materialize(repo: &Path, manifest: &Manifest, index: usize) -> Result<Receipt
 }
 fn main() -> Result<(), Box<dyn Error>> {
     let args = env::args().skip(1).collect::<Vec<_>>();
-    if args.len() != 3 {
+    if args.len() != 3 && args.len() != 4 {
         return Err(err(
-            "usage: atto-staging-materialize <repo-dir> <manifest.json> <batch-index>",
+            "usage: atto-staging-materialize <repo-dir> <manifest.json> <batch-index> [reviewed-resolution.json]",
         ));
     }
     let repo = Path::new(&args[0]).canonicalize()?;
     let manifest: Manifest = serde_json::from_slice(&fs::read(&args[1])?)?;
     let index = args[2].parse::<usize>()?;
-    let receipt = materialize(&repo, &manifest, index)?;
+    let resolution: Option<ReviewedResolution> = args.get(3)
+        .map(|path| -> Result<_, Box<dyn Error>> { Ok(serde_json::from_slice(&fs::read(path)?)?) })
+        .transpose()?;
+    let receipt = materialize(&repo, &manifest, index, resolution.as_ref())?;
     println!("{}", serde_json::to_string_pretty(&receipt)?);
     Ok(())
 }
@@ -692,7 +799,7 @@ mod tests {
             &["worktree", "add", "--detach", work.to_str().unwrap(), &base],
         );
         let c = candidate(head);
-        let merge = merge_one(&work, &c, "feature", "digest-abc").unwrap();
+        let merge = merge_one(&work, &c, "feature", "digest-abc", None).unwrap();
         assert_ne!(merge, base);
         assert_eq!(
             fs::read_to_string(work.join("feature.txt")).unwrap(),
@@ -716,11 +823,52 @@ mod tests {
             &["worktree", "add", "--detach", work.to_str().unwrap(), &base],
         );
         let c = candidate(base.clone());
-        assert_eq!(merge_one(&work, &c, &base, "digest").unwrap(), base);
+        assert_eq!(merge_one(&work, &c, &base, "digest", None).unwrap(), base);
         git_test(
             &repo,
             &["worktree", "remove", "--force", work.to_str().unwrap()],
         );
+    }
+    #[test]
+    fn reviewed_content_preserves_clean_paths_and_pins_stages() {
+        let (_dir, repo) = init_repo();
+        let base = git_test(&repo, &["rev-parse", "HEAD:base.txt"]);
+        git_test(&repo, &["checkout", "-qb", "feature"]);
+        fs::write(repo.join("base.txt"), "feature edit\n").unwrap();
+        fs::write(repo.join("feature.txt"), "independent\n").unwrap();
+        git_test(&repo, &["add", "."]);
+        git_test(&repo, &["commit", "-qm", "feature"]);
+        let head = git_test(&repo, &["rev-parse", "HEAD"]);
+        let theirs = git_test(&repo, &["rev-parse", "HEAD:base.txt"]);
+        git_test(&repo, &["checkout", "-q", "-"]);
+        fs::write(repo.join("base.txt"), "main edit\n").unwrap();
+        git_test(&repo, &["add", "."]);
+        git_test(&repo, &["commit", "-qm", "main"]);
+        let main = git_test(&repo, &["rev-parse", "HEAD"]);
+        let prior_tree = git_test(&repo, &["rev-parse", "HEAD^{tree}"]);
+        let ours = git_test(&repo, &["rev-parse", "HEAD:base.txt"]);
+        let resolution_path = repo.join("reviewed.tmp");
+        fs::write(&resolution_path, "main edit\nfeature edit\n").unwrap();
+        let resolved = git_test(&repo, &["hash-object","-w","reviewed.tmp"]);
+        fs::remove_file(resolution_path).unwrap();
+        let work = repo.join("worktree");
+        git_test(&repo, &["worktree","add","--detach",work.to_str().unwrap(),&main]);
+        let c = candidate(head.clone());
+        let mut plan = ReviewedResolution { manifest_sha256:"digest".into(),
+            repository:c.repository.clone(),pull_request:c.pull_request,prior_tree,incoming_head:head.clone(),
+            files:vec![ReviewedFile { path:"base.txt".into(),mode:"100644".into(),
+                base,ours,theirs,resolved }] };
+        let original = plan.files[0].base.clone();
+        plan.files[0].base = "a".repeat(40);
+        assert!(merge_one(&work,&c,&head,"digest",Some(&plan)).is_err());
+        assert_eq!(git_test(&work,&["rev-parse","HEAD"]),main);
+        plan.files[0].base = original;
+        let merged = merge_one(&work,&c,&head,"digest",Some(&plan)).unwrap();
+        assert_ne!(merged,main);
+        assert_eq!(fs::read_to_string(work.join("base.txt")).unwrap(),"main edit\nfeature edit\n");
+        assert_eq!(fs::read_to_string(work.join("feature.txt")).unwrap(),"independent\n");
+        assert!(git_test(&work,&["show","-s","--format=%B","HEAD"]).contains("Atto-Resolution-Adapter: reviewed-content-v1"));
+        git_test(&repo,&["worktree","remove","--force",work.to_str().unwrap()]);
     }
     #[test]
     fn conflict_aborts_and_leaves_worktree_clean() {
@@ -742,7 +890,7 @@ mod tests {
         );
         let mut c = candidate(head);
         c.changed_paths = vec!["base.txt".into()];
-        assert!(merge_one(&work, &c, "feature", "digest").is_err());
+        assert!(merge_one(&work, &c, "feature", "digest", None).is_err());
         assert_eq!(git_test(&work, &["rev-parse", "HEAD"]), main);
         assert!(git_test(&work, &["status", "--porcelain"]).is_empty());
         git_test(
