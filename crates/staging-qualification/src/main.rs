@@ -272,6 +272,15 @@ fn validate(
     if !unique_receipts(&evidence.formal_checks, |x| x.id, |x| x.created_at.as_str()) {
         reasons.push("INVALID_OR_DUPLICATE_FORMAL_ID_OR_TIMESTAMP".into());
     }
+    let mut all_job_ids = BTreeSet::new();
+    if !evidence
+        .workflow_runs
+        .iter()
+        .flat_map(|run| run.jobs.iter())
+        .all(|job| job.id > 0 && all_job_ids.insert(job.id))
+    {
+        reasons.push("INVALID_OR_REPLAYED_JOB_ID".into());
+    }
     let required_workflows = policy
         .required_workflows
         .get(&candidate.repository)
@@ -486,7 +495,7 @@ mod tests {
             conclusion: conclusion.map(str::to_owned),
             executed_steps: 4,
             jobs: vec![JobEvidence {
-                id: 9,
+                id: id * 10 + 9,
                 name: "tests".into(),
                 status: "completed".into(),
                 conclusion: Some("success".into()),
@@ -690,7 +699,7 @@ mod tests {
     fn duplicate_jobs_and_policy_block() {
         let mut e = evidence();
         e.workflow_runs[0].jobs.push(JobEvidence {
-            id: 9,
+            id: 19,
             name: "other".into(),
             status: "completed".into(),
             conclusion: Some("success".into()),
@@ -741,6 +750,28 @@ mod tests {
         ] {
             assert!(!canonical_timestamp(t));
         }
+    }
+    #[test]
+    fn replayed_job_across_required_workflows_blocks() {
+        let mut e = evidence();
+        let mut second = workflow(2, &"c".repeat(40), "completed", Some("success"));
+        second.name = "second-CI".into();
+        second.jobs[0].id = e.workflow_runs[0].jobs[0].id;
+        e.workflow_runs.push(second);
+        let mut p = policy();
+        p.required_workflows
+            .values_mut()
+            .next()
+            .unwrap()
+            .push("second-CI".into());
+        let report = validate(&candidate(), &e, &p);
+        assert!(report.reasons.contains(&"INVALID_OR_REPLAYED_JOB_ID".into()));
+        assert_eq!(report.status, QualificationStatus::Blocked);
+        e.workflow_runs[1].jobs[0].id = 29;
+        assert_eq!(
+            validate(&candidate(), &e, &p).status,
+            QualificationStatus::Qualified
+        );
     }
     #[test]
     fn missing_required_checks_block() {
