@@ -425,6 +425,19 @@ fn parse_job(job: &Value, run_id: u64, attempt: u32, head: &str) -> Result<JobSn
         }
         steps.push(StepSnapshot { number, name: name.to_owned(), status: status.to_owned(), conclusion: conclusion.map(str::to_owned) });
     }
+    // A provider-successful job cannot contain a failed, unfinished or unknown step.
+    // Setup-only success is still not material qualification; that is a separate gate.
+    if job["status"].as_str() == Some("completed")
+        && job["conclusion"].as_str() == Some("success")
+        && !steps.is_empty() {
+        if job["runner_id"].as_u64().filter(|id| *id > 0).is_none() {
+            return Err("successful step inventory missing allocated runner".into());
+        }
+        if steps.iter().any(|step| step.status != "completed"
+            || !matches!(step.conclusion.as_deref(), Some("success" | "skipped"))) {
+            return Err("successful job has inconsistent step conclusions".into());
+        }
+    }
     Ok(JobSnapshot {
         id: positive_id(job, "id")?, run_id, run_attempt: attempt,
         name: job["name"].as_str().ok_or("job missing name")?.to_owned(),
@@ -525,20 +538,21 @@ fn assess(
     if current.iter().any(|run| run.status != "completed") {
         return "CHECKS_IN_PROGRESS".into();
     }
-    if current
-        .iter()
-        .any(|run| run.conclusion.as_deref() != Some("success"))
-    {
+    // Distinguish an empty execution inventory from a real failed test.
+    // Failed steps are evidence of execution even when no step succeeded.
+    let no_steps = current.iter().any(|run| run.jobs.is_empty()
+        || run.jobs.iter().any(|job| job.status == "completed" && job.steps.is_empty()));
+    let step_failed = current.iter().any(|run| run.jobs.iter().any(|job|
+        job.steps.iter().any(|step| step.status == "completed"
+            && matches!(step.conclusion.as_deref(), Some("failure" | "timed_out")))));
+    if no_steps {
+        return if step_failed { "MIXED_ADMISSION_AND_TEST_FAILURE" } else { "NOT_EXECUTED" }.into();
+    }
+    if current.iter().any(|run| run.conclusion.as_deref() != Some("success")) {
         return "CHECKS_FAILED_OR_NEUTRAL".into();
     }
-    if current.iter().any(|run| {
-        run.jobs.is_empty()
-            || run.executed_steps == 0
-            || run
-                .jobs
-                .iter()
-                .any(|job| job.executed_steps == 0 && job.status == "completed")
-    }) {
+    if current.iter().any(|run| run.executed_steps == 0
+        || run.jobs.iter().any(|job| job.executed_steps == 0 && job.status == "completed")) {
         return "NOT_EXECUTED".into();
     }
     if current
@@ -635,7 +649,10 @@ mod tests {
                 status: "completed".into(),
                 conclusion: Some("success".into()),
                 executed_steps: 2,
-                steps: vec![],
+                steps: vec![
+                    StepSnapshot { number: 1, name: "build".into(), status: "completed".into(), conclusion: Some("success".into()) },
+                    StepSnapshot { number: 2, name: "test".into(), status: "completed".into(), conclusion: Some("success".into()) },
+                ],
             }],
             executed_steps: 2,
         }
@@ -644,14 +661,24 @@ mod tests {
     fn job_parser_binds_attempt_and_counts_success_only() {
         let mut job = serde_json::json!({
             "id": 9, "run_id": 4, "run_attempt": 2, "head_sha": "abc",
-            "name": "unit", "status": "completed", "conclusion": "success",
+            "name": "unit", "runner_id": 42, "status": "completed", "conclusion": "success",
             "steps": [
                 {"number":1,"name":"test","status":"completed","conclusion":"success"},
                 {"number":2,"name":"optional","status":"completed","conclusion":"skipped"},
-                {"number":3,"name":"failed","status":"completed","conclusion":"failure"}
+                {"number":3,"name":"optional2","status":"completed","conclusion":"skipped"}
             ]
         });
         assert_eq!(parse_job(&job, 4, 2, "abc").unwrap().executed_steps, 1);
+        let mut contradictory = job.clone();
+        contradictory["steps"][2]["conclusion"] = serde_json::json!("failure");
+        assert!(parse_job(&contradictory, 4, 2, "abc").is_err());
+        contradictory["conclusion"] = serde_json::json!("failure");
+        assert_eq!(parse_job(&contradictory, 4, 2, "abc").unwrap().executed_steps, 1);
+        let mut absent_runner = job.clone();
+        absent_runner["runner_id"] = serde_json::json!(0);
+        assert!(parse_job(&absent_runner, 4, 2, "abc").is_err());
+        absent_runner["runner_id"] = Value::Null;
+        assert!(parse_job(&absent_runner, 4, 2, "abc").is_err());
         assert!(parse_job(&job, 4, 1, "abc").is_err());
         assert!(parse_job(&job, 5, 2, "abc").is_err());
         assert!(parse_job(&job, 4, 2, "other").is_err());
@@ -749,6 +776,28 @@ mod tests {
             ),
             "CHECKS_FAILED_OR_NEUTRAL"
         );
+    }
+    #[test]
+    fn distinguishes_empty_failure_from_executed_failure() {
+        let sha = "a".repeat(40);
+        let mut empty = run(&sha, "completed", Some("failure"));
+        empty.jobs[0].steps.clear();
+        empty.jobs[0].executed_steps = 0;
+        empty.jobs[0].conclusion = Some("failure".into());
+        empty.executed_steps = 0;
+        assert_eq!(assess("open", false, false, &sha, Some(true), &[empty]),
+            "NOT_EXECUTED");
+        let mut empty = run(&sha, "completed", Some("failure"));
+        empty.jobs[0].steps.clear();
+        empty.jobs[0].executed_steps = 0;
+        empty.executed_steps = 0;
+        let mut failed = run(&sha, "completed", Some("failure"));
+        failed.jobs[0].steps[0].conclusion = Some("failure".into());
+        failed.jobs[0].conclusion = Some("failure".into());
+        failed.jobs[0].executed_steps = 1;
+        failed.executed_steps = 1;
+        assert_eq!(assess("open", false, false, &sha, Some(true), &[empty, failed]),
+            "MIXED_ADMISSION_AND_TEST_FAILURE");
     }
     #[test]
     fn dependency_extraction_requires_explicit_language() {
