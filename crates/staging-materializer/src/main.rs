@@ -729,6 +729,42 @@ mod tests {
         assert!(ensure_checkout_root(&nested).is_err());
     }
     #[test]
+    fn batch_rechecks_component_overlap_even_with_valid_digest() {
+        fn manifest(a: &[&str], b: Option<&[&str]>) -> Manifest {
+            let mut first = candidate("b".repeat(40));
+            first.changed_paths = a.iter().map(|p| (*p).to_owned()).collect();
+            let mut candidates = vec![first];
+            if let Some(paths) = b {
+                let mut second = candidate("c".repeat(40));
+                second.pull_request = 2;
+                second.changed_paths = paths.iter().map(|p| (*p).to_owned()).collect();
+                candidates.push(second);
+            }
+            let body = Body {
+                schema_version: 1,
+                source_snapshot_collected_at: "test".into(),
+                strategy: "dry-run".into(),
+                dry_run: true,
+                batches: vec![Batch {
+                    index: 0, repository: "atto-lang/test".into(),
+                    base_sha: "a".repeat(40), candidates,
+                }],
+                blocked: vec![],
+            };
+            Manifest {
+                manifest_sha256: format!("{:x}", Sha256::digest(serde_json::to_vec(&body).unwrap())),
+                body,
+            }
+        }
+        assert!(batch_for(&manifest(&["src"],Some(&["src/lib.rs"])),0).is_err());
+        assert!(batch_for(&manifest(&["src/lib.rs"],Some(&["src"])),0).is_err());
+        assert!(batch_for(&manifest(&["src/a.rs"],Some(&["src/b.rs"])),0).is_ok());
+        assert!(batch_for(&manifest(&["src","src/lib.rs"],None),0).is_ok());
+        assert!(batch_for(&manifest(&[],None),0).is_err());
+        assert!(batch_for(&manifest(&["a/../b"],None),0).is_err());
+        assert!(batch_for(&manifest(&["a","a"],None),0).is_err());
+    }
+    #[test]
     fn manifest_digest_rejects_mutation() {
         let body = Body {
             schema_version: 1,
