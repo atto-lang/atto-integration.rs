@@ -407,9 +407,10 @@ fn parse_job(job: &Value, run_id: u64, attempt: u32, head: &str) -> Result<JobSn
     }
     let raw = match job.get("steps") {
         Some(Value::Array(items)) => items.as_slice(),
-        // A non-completed job may have no steps yet; never qualifies.
-        None | Some(Value::Null) if job["status"].as_str() != Some("completed") => &[],
-        _ => return Err("completed job missing step inventory".into()),
+        // Missing/null inventories are not execution evidence, even when the
+        // provider reports a completed failure or success.
+        None | Some(Value::Null) => &[],
+        _ => return Err("invalid job step inventory".into()),
     };
     let mut steps = Vec::new();
     let mut numbers = std::collections::BTreeSet::new();
@@ -427,12 +428,14 @@ fn parse_job(job: &Value, run_id: u64, attempt: u32, head: &str) -> Result<JobSn
     }
     // A provider-successful job cannot contain a failed, unfinished or unknown step.
     // Setup-only success is still not material qualification; that is a separate gate.
+    let has_execution = steps.iter().any(|step| step.status == "completed"
+        && matches!(step.conclusion.as_deref(), Some("success" | "failure" | "timed_out")));
+    if has_execution && job["runner_id"].as_u64().filter(|id| *id > 0).is_none() {
+        return Err("executed step inventory missing allocated runner".into());
+    }
     if job["status"].as_str() == Some("completed")
         && job["conclusion"].as_str() == Some("success")
         && !steps.is_empty() {
-        if job["runner_id"].as_u64().filter(|id| *id > 0).is_none() {
-            return Err("successful step inventory missing allocated runner".into());
-        }
         if steps.iter().any(|step| step.status != "completed"
             || !matches!(step.conclusion.as_deref(), Some("success" | "skipped"))) {
             return Err("successful job has inconsistent step conclusions".into());
@@ -685,6 +688,14 @@ mod tests {
         job["steps"][1]["number"] = serde_json::json!(1);
         assert!(parse_job(&job, 4, 2, "abc").is_err());
         job["steps"] = Value::Null;
+        let empty = parse_job(&job, 4, 2, "abc").unwrap();
+        assert!(empty.steps.is_empty());
+        assert_eq!(empty.executed_steps, 0);
+        job["conclusion"] = serde_json::json!("failure");
+        assert_eq!(parse_job(&job, 4, 2, "abc").unwrap().executed_steps, 0);
+        contradictory["runner_id"] = serde_json::json!(0);
+        assert!(parse_job(&contradictory, 4, 2, "abc").is_err());
+        job["steps"] = serde_json::json!("not an inventory");
         assert!(parse_job(&job, 4, 2, "abc").is_err());
     }
     #[test]
