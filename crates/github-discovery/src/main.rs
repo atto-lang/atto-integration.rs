@@ -260,7 +260,12 @@ impl Github {
             let reviews_url = format!("{API}/repos/{encoded}/pulls/{number}/reviews");
             let raw_reviews = self.array_pages(&reviews_url, None).await?;
             let author = raw["user"]["login"].as_str().filter(|s| !s.is_empty()).ok_or("PR missing author")?;
-            let approved_reviewers = exact_head_approvals(&raw_reviews, author, &head_sha)?;
+            let author_id = positive_id(&raw["user"], "id")?;
+            let approved_reviewers = exact_head_approvals(&raw_reviews, author, author_id, &head_sha)?;
+            // A review can change without the PR head moving. Re-read the complete inventory.
+            if raw_reviews != self.array_pages(&reviews_url, None).await? {
+                return Err("reviews changed during evidence collection".into());
+            }
             let refreshed: Value = self.get(&pull_url).await?.json().await?;
             if !same_pull_observation(&raw, &refreshed)
                 || raw.get("mergeable") != refreshed.get("mergeable")
@@ -317,14 +322,46 @@ fn valid_oid(s: &str) -> bool {
         && s.bytes().any(|b| b != b'0')
 }
 fn same_pull_observation(a: &Value, b: &Value) -> bool {
-    ["number", "state", "draft", "updated_at", "body"]
+    ["number", "state", "draft", "updated_at", "body", "labels"]
         .iter().all(|key| a.get(*key).is_some() && a.get(*key) == b.get(*key))
-        && ["/head/sha", "/head/ref", "/base/sha", "/base/ref", "/user/login"]
+        && ["/head/sha", "/head/ref", "/head/repo/id", "/base/sha", "/base/ref", "/base/repo/id", "/user/login", "/user/id"]
             .iter().all(|key| a.pointer(*key).is_some() && a.pointer(*key) == b.pointer(*key))
 }
-fn exact_head_approvals(reviews: &[Value], author: &str, head: &str) -> Result<Vec<String>, Box<dyn Error>> {
+// GitHub review submission timestamps use canonical UTC seconds. Reject malformed
+// values rather than allowing arbitrary strings to determine review precedence.
+fn canonical_review_time(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T'
+        || b[13] != b':' || b[16] != b':' || b[19] != b'Z' {
+        return false;
+    }
+    let number = |a: usize, z: usize| -> Option<u32> {
+        b[a..z].iter().try_fold(0u32, |v, c| {
+            c.is_ascii_digit().then(|| v * 10 + u32::from(*c - b'0'))
+        })
+    };
+    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) =
+        (number(0, 4), number(5, 7), number(8, 10), number(11, 13), number(14, 16), number(17, 19))
+    else { return false; };
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        _ => return false,
+    };
+    year > 0 && day >= 1 && day <= days && hour < 24 && minute < 60 && second < 60
+}
+
+// Observations only: neither the current-head list nor a GitHub login proves
+// trusted reviewer role, a persistent eligible human approval, or merge authority.
+fn exact_head_approvals(reviews: &[Value], author: &str, author_id: u64, head: &str) -> Result<Vec<String>, Box<dyn Error>> {
     let mut ids = std::collections::BTreeSet::new();
-    let mut latest = std::collections::BTreeMap::<String, (&str, u64, &str, &str)>::new();
+    let mut logins = std::collections::BTreeMap::<String, u64>::new();
+    let mut accounts = std::collections::BTreeMap::<u64, String>::new();
+    let mut latest = std::collections::BTreeMap::<u64, (&str, u64, &str, &str, String)>::new();
+    logins.insert(author.to_ascii_lowercase(), author_id);
+    accounts.insert(author_id, author.to_ascii_lowercase());
     for review in reviews {
         let id = positive_id(review, "id")?;
         if !ids.insert(id) { return Err("duplicate review identity".into()); }
@@ -333,17 +370,24 @@ fn exact_head_approvals(reviews: &[Value], author: &str, head: &str) -> Result<V
         if !matches!(state, "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED") {
             return Err("unknown review state".into());
         }
-        let user = review["user"]["login"].as_str().filter(|s| !s.trim().is_empty()).ok_or("missing reviewer")?;
-        if user.eq_ignore_ascii_case(author) { continue; }
-        let time = review["submitted_at"].as_str().filter(|s| !s.is_empty()).ok_or("missing review timestamp")?;
-        let commit = review["commit_id"].as_str().filter(|s| valid_oid(s)).ok_or("invalid reviewed commit")?;
+        let user = review["user"]["login"].as_str().filter(|s| !s.trim().is_empty() && s.trim() == *s).ok_or("missing reviewer")?;
+        let user_id = positive_id(&review["user"], "id")?;
         let key = user.to_ascii_lowercase();
-        if latest.get(&key).map_or(true, |prior| (time, id) > (prior.0, prior.1)) {
-            latest.insert(key, (time, id, state, commit));
+        if logins.insert(key.clone(), user_id).is_some_and(|prior| prior != user_id)
+            || accounts.insert(user_id, key.clone()).is_some_and(|prior| prior != key) {
+            return Err("inconsistent reviewer account identity".into());
+        }
+        if user_id == author_id { continue; }
+        let time = review["submitted_at"].as_str().filter(|s| canonical_review_time(s)).ok_or("invalid review timestamp")?;
+        let commit = review["commit_id"].as_str().filter(|s| valid_oid(s)).ok_or("invalid reviewed commit")?;
+        if latest.get(&user_id).map_or(true, |prior| (time, id) > (prior.0, prior.1)) {
+            latest.insert(user_id, (time, id, state, commit, key));
         }
     }
-    Ok(latest.into_iter().filter_map(|(user, (_, _, state, commit))|
-        (state == "APPROVED" && commit == head).then_some(user)).collect())
+    let mut approved: Vec<_> = latest.into_values().filter_map(|(_, _, state, commit, user)|
+        (state == "APPROVED" && commit == head).then_some(user)).collect();
+    approved.sort();
+    Ok(approved)
 }
 fn positive_id(value: &Value, field: &str) -> Result<u64, Box<dyn Error>> {
     Ok(value[field].as_u64().filter(|n| *n > 0).ok_or("missing or invalid provider ID")?)
@@ -621,19 +665,27 @@ mod tests {
         let head = "a".repeat(40);
         let old = "b".repeat(40);
         let review = |id: u64, user: &str, state: &str, sha: &str| serde_json::json!({
-            "id": id, "user": {"login": user}, "state": state, "commit_id": sha,
+            "id": id, "user": {"login": user, "id": match user.to_ascii_lowercase().as_str() {"author" => 1, "reviewer" => 2, _ => 3}}, "state": state, "commit_id": sha,
             "submitted_at": format!("2026-12-07T00:00:{id:02}Z")
         });
         let good = review(1, "Reviewer", "APPROVED", &head);
         let stale = review(2, "Other", "APPROVED", &old);
         let own = review(3, "AUTHOR", "APPROVED", &head);
         let comment = review(4, "reviewer", "COMMENTED", &head);
-        assert_eq!(exact_head_approvals(&[good.clone(), stale, own, comment], "author", &head).unwrap(), vec!["reviewer".to_owned()]);
+        assert_eq!(exact_head_approvals(&[good.clone(), stale, own, comment], "author", 1, &head).unwrap(), vec!["reviewer".to_owned()]);
         for state in ["CHANGES_REQUESTED", "DISMISSED"] {
             let revoke = review(5, "reviewer", state, &head);
-            assert!(exact_head_approvals(&[revoke, good.clone()], "author", &head).unwrap().is_empty());
+            assert!(exact_head_approvals(&[revoke, good.clone()], "author", 1, &head).unwrap().is_empty());
         }
-        assert!(exact_head_approvals(&[good.clone(), good], "author", &head).is_err());
+        assert!(exact_head_approvals(&[good.clone(), good.clone()], "author", 1, &head).is_err());
+        let mut alias = review(6, "Reviewer", "APPROVED", &head);
+        alias["user"]["id"] = serde_json::json!(99);
+        assert!(exact_head_approvals(&[good.clone(), alias], "author", 1, &head).is_err());
+        let mut malformed = review(7, "Reviewer", "DISMISSED", &head);
+        malformed["submitted_at"] = serde_json::json!("9999-garbage");
+        assert!(exact_head_approvals(&[good, malformed], "author", 1, &head).is_err());
+        for t in ["2024-02-29T23:59:59Z", "2000-02-29T00:00:00Z"] { assert!(canonical_review_time(t)); }
+        for t in ["1900-02-29T00:00:00Z", "2026-02-29T00:00:00Z", "2026-01-01T24:00:00Z", "2026-01-01T00:00:60Z", "2026-01-01T00:00:00+00:00"] { assert!(!canonical_review_time(t)); }
     }
     #[test]
     fn draft_never_becomes_eligible() {
