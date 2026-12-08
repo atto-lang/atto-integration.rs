@@ -58,6 +58,8 @@ struct JobEvidence {
     id: u64,
     run_id: u64,
     run_attempt: u32,
+    runner_id: u64,
+    head_sha: String,
     name: String,
     status: String,
     conclusion: Option<String>,
@@ -302,7 +304,7 @@ fn validate(
             ));
         }
     }
-    if evidence.schema_version != 2 {
+    if evidence.schema_version != 3 {
         reasons.push("UNSUPPORTED_QUALIFICATION_EVIDENCE_SCHEMA".into());
     }
     if evidence.candidate_commit_sha != candidate.candidate_commit_sha {
@@ -326,6 +328,7 @@ fn validate(
         }
         if !run.jobs.iter().all(|job| {
             job.run_id == run.id && job.run_attempt == run.run_attempt
+                && job.head_sha == run.head_sha
         }) {
             reasons.push(format!("JOB_WORKFLOW_ATTEMPT_MISMATCH:{}", run.id));
         }
@@ -428,6 +431,7 @@ fn validate(
             }
             && run.jobs.iter().all(|j| {
                 j.id > 0
+                    && j.runner_id > 0
                     && !j.name.trim().is_empty()
                     && j.status == "completed"
                     && j.conclusion.as_deref() == Some("success")
@@ -619,6 +623,8 @@ mod tests {
                 id: id * 10 + 9,
                 run_id: id,
                 run_attempt: 1,
+                runner_id: 42,
+                head_sha: sha.into(),
                 name: "tests".into(),
                 status: "completed".into(),
                 conclusion: Some("success".into()),
@@ -655,7 +661,7 @@ mod tests {
     }
     fn evidence() -> QualificationEvidence {
         QualificationEvidence {
-            schema_version: 2,
+            schema_version: 3,
             candidate_commit_sha: "c".repeat(40),
             candidate_tree_sha: "d".repeat(40),
             manifest_sha256: "a".repeat(64),
@@ -835,6 +841,8 @@ mod tests {
             id: 19,
             run_id: 1,
             run_attempt: 1,
+            runner_id: 42,
+            head_sha: "c".repeat(40),
             name: "other".into(),
             status: "completed".into(),
             conclusion: Some("success".into()),
@@ -1004,6 +1012,8 @@ mod tests {
                                     id: if replay { 19 } else { 20 },
                                     run_id: 1,
                                     run_attempt: 1,
+                                    runner_id: 42,
+                                    head_sha: "c".repeat(40),
                                     name: names[second].into(),
                                     status: "completed".into(),
                                     conclusion: Some("success".into()),
@@ -1084,6 +1094,19 @@ mod tests {
         assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
     }
 
+    #[test]
+    fn runner_and_job_head_must_be_bound() {
+        let mut e = evidence();
+        e.workflow_runs[0].jobs[0].runner_id = 0;
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        e.workflow_runs[0].jobs[0].runner_id = 42;
+        e.workflow_runs[0].jobs[0].head_sha = "b".repeat(40);
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        e.workflow_runs[0].jobs[0].head_sha = "c".repeat(40);
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Qualified);
+        e.schema_version = 2;
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+    }
     #[test]
     fn missing_required_checks_block() {
         let mut p = policy();

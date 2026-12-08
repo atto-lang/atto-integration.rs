@@ -77,6 +77,8 @@ struct JobSnapshot {
     id: u64,
     run_id: u64,
     run_attempt: u32,
+    runner_id: u64,
+    head_sha: String,
     name: String,
     status: String,
     conclusion: Option<String>,
@@ -482,6 +484,7 @@ fn parse_job(job: &Value, run_id: u64, attempt: u32, head: &str) -> Result<JobSn
     }
     Ok(JobSnapshot {
         id: positive_id(job, "id")?, run_id, run_attempt: attempt,
+        runner_id: job["runner_id"].as_u64().unwrap_or(0), head_sha: head.to_owned(),
         name: job["name"].as_str().ok_or("job missing name")?.to_owned(),
         status: job["status"].as_str().ok_or("job missing status")?.to_owned(),
         conclusion: job["conclusion"].as_str().map(str::to_owned),
@@ -687,6 +690,8 @@ mod tests {
                 id: 2,
                 run_id: 1,
                 run_attempt: 1,
+                runner_id: 42,
+                head_sha: sha.into(),
                 name: "unit".into(),
                 status: "completed".into(),
                 conclusion: Some("success".into()),
@@ -710,7 +715,10 @@ mod tests {
                 {"number":3,"name":"optional2","status":"completed","conclusion":"skipped"}
             ]
         });
-        assert_eq!(parse_job(&job, 4, 2, "abc").unwrap().executed_steps, 1);
+        let parsed = parse_job(&job, 4, 2, "abc").unwrap();
+        assert_eq!(parsed.executed_steps, 1);
+        assert_eq!(parsed.runner_id, 42);
+        assert_eq!(parsed.head_sha, "abc");
         let mut contradictory = job.clone();
         contradictory["steps"][2]["conclusion"] = serde_json::json!("failure");
         assert!(parse_job(&contradictory, 4, 2, "abc").is_err());

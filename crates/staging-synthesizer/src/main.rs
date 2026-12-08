@@ -63,6 +63,8 @@ struct WorkflowSnapshot {
 struct JobSnapshot {
     run_id: u64,
     run_attempt: u32,
+    runner_id: u64,
+    head_sha: String,
     status: String,
     conclusion: Option<String>,
     executed_steps: u32,
@@ -185,6 +187,8 @@ fn qualification_reasons(pr: &PullSnapshot, policy: &Policy) -> Vec<String> {
                     && r.jobs.iter().all(|j| {
                         j.run_id == r.id
                             && j.run_attempt == r.run_attempt
+                            && j.runner_id > 0
+                            && j.head_sha == r.head_sha
                             && j.status == "completed"
                             && j.conclusion.as_deref() == Some("success")
                             && j.executed_steps > 0
@@ -422,6 +426,8 @@ mod tests {
             jobs: vec![JobSnapshot {
                 run_id: 1,
                 run_attempt: 1,
+                runner_id: 42,
+                head_sha: sha.into(),
                 status: "completed".into(),
                 conclusion: Some("success".into()),
                 executed_steps: 3,
@@ -567,6 +573,17 @@ mod tests {
         assert!(qualification_reasons(&p, &policy())
             .iter()
             .any(|r| r.contains("INSUFFICIENT_APPROVALS")));
+    }
+    #[test]
+    fn job_runner_and_head_required_for_staging() {
+        for wrong_head in [false, true] {
+            let mut c = candidate(1, &"b".repeat(40), vec!["src/a.rs"]);
+            if wrong_head { c.workflow_runs[0].jobs[0].head_sha = "c".repeat(40); }
+            else { c.workflow_runs[0].jobs[0].runner_id = 0; }
+            let m = plan(snapshot(vec![c]), policy()).unwrap();
+            assert!(m.body.batches.is_empty());
+            assert_eq!(m.body.blocked.len(),1);
+        }
     }
     #[test]
     fn overlapping_paths_split() {
