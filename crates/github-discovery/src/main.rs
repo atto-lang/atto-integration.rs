@@ -192,9 +192,15 @@ impl Github {
         let raw_pulls = self.array_pages(&pulls_url, None).await?;
         let truncated = raw_pulls.len() > limit || raw_pulls.len() == PER_PAGE * 10;
         let mut pulls = Vec::new();
-        for raw in raw_pulls.into_iter().take(limit) {
-            let number = raw["number"].as_u64().ok_or("PR missing number")?;
-            let head_sha = raw["head"]["sha"].as_str().unwrap_or_default().to_owned();
+        for listed in raw_pulls.into_iter().take(limit) {
+            let number = positive_id(&listed, "number")?;
+            let pull_url = format!("{API}/repos/{encoded}/pulls/{number}");
+            let raw: Value = self.get(&pull_url).await?.json().await?;
+            if !same_pull_observation(&listed, &raw) {
+                return Err("PR changed since listing".into());
+            }
+            let head_sha = raw["head"]["sha"].as_str().filter(|s| valid_oid(s))
+                .ok_or("invalid PR head")?.to_owned();
             let files_url = format!("{API}/repos/{encoded}/pulls/{number}/files");
             let files = self.array_pages(&files_url, None).await?;
             let changed_paths = files
@@ -253,42 +259,14 @@ impl Github {
             }
             let reviews_url = format!("{API}/repos/{encoded}/pulls/{number}/reviews");
             let raw_reviews = self.array_pages(&reviews_url, None).await?;
-            let mut latest_reviews = std::collections::BTreeMap::<String, String>::new();
-            for review in raw_reviews {
-                if let (Some(user), Some(state)) =
-                    (review["user"]["login"].as_str(), review["state"].as_str())
-                {
-                    let submitted = review["submitted_at"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned();
-                    let key = format!(
-                        "{submitted}:{:020}",
-                        review["id"].as_u64().unwrap_or_default()
-                    );
-                    let previous_key = latest_reviews
-                        .get(user)
-                        .map(|value| {
-                            value
-                                .split_once('|')
-                                .map(|x| x.0.to_owned())
-                                .unwrap_or_default()
-                        })
-                        .unwrap_or_default();
-                    if key >= previous_key {
-                        latest_reviews.insert(user.to_owned(), format!("{key}|{state}"));
-                    }
-                }
+            let author = raw["user"]["login"].as_str().filter(|s| !s.is_empty()).ok_or("PR missing author")?;
+            let approved_reviewers = exact_head_approvals(&raw_reviews, author, &head_sha)?;
+            let refreshed: Value = self.get(&pull_url).await?.json().await?;
+            if !same_pull_observation(&raw, &refreshed)
+                || raw.get("mergeable") != refreshed.get("mergeable")
+                || raw.get("merged") != refreshed.get("merged") {
+                return Err("PR changed during evidence collection".into());
             }
-            let approved_reviewers = latest_reviews
-                .into_iter()
-                .filter_map(|(user, value)| {
-                    value
-                        .split_once('|')
-                        .filter(|(_, state)| *state == "APPROVED")
-                        .map(|_| user)
-                })
-                .collect::<Vec<_>>();
             let body = raw["body"].as_str().unwrap_or_default().to_owned();
             let explicit_dependencies = parse_explicit_dependencies(&body, encoded);
             let draft = raw["draft"].as_bool().unwrap_or(true);
@@ -333,6 +311,40 @@ impl Github {
     }
 }
 
+fn valid_oid(s: &str) -> bool {
+    (s.len() == 40 || s.len() == 64)
+        && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && s.bytes().any(|b| b != b'0')
+}
+fn same_pull_observation(a: &Value, b: &Value) -> bool {
+    ["number", "state", "draft", "updated_at", "body"]
+        .iter().all(|key| a.get(*key).is_some() && a.get(*key) == b.get(*key))
+        && ["/head/sha", "/head/ref", "/base/sha", "/base/ref", "/user/login"]
+            .iter().all(|key| a.pointer(*key).is_some() && a.pointer(*key) == b.pointer(*key))
+}
+fn exact_head_approvals(reviews: &[Value], author: &str, head: &str) -> Result<Vec<String>, Box<dyn Error>> {
+    let mut ids = std::collections::BTreeSet::new();
+    let mut latest = std::collections::BTreeMap::<String, (&str, u64, &str, &str)>::new();
+    for review in reviews {
+        let id = positive_id(review, "id")?;
+        if !ids.insert(id) { return Err("duplicate review identity".into()); }
+        let state = review["state"].as_str().ok_or("missing review state")?;
+        if matches!(state, "COMMENTED" | "PENDING") { continue; }
+        if !matches!(state, "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED") {
+            return Err("unknown review state".into());
+        }
+        let user = review["user"]["login"].as_str().filter(|s| !s.trim().is_empty()).ok_or("missing reviewer")?;
+        if user.eq_ignore_ascii_case(author) { continue; }
+        let time = review["submitted_at"].as_str().filter(|s| !s.is_empty()).ok_or("missing review timestamp")?;
+        let commit = review["commit_id"].as_str().filter(|s| valid_oid(s)).ok_or("invalid reviewed commit")?;
+        let key = user.to_ascii_lowercase();
+        if latest.get(&key).map_or(true, |prior| (time, id) > (prior.0, prior.1)) {
+            latest.insert(key, (time, id, state, commit));
+        }
+    }
+    Ok(latest.into_iter().filter_map(|(user, (_, _, state, commit))|
+        (state == "APPROVED" && commit == head).then_some(user)).collect())
+}
 fn positive_id(value: &Value, field: &str) -> Result<u64, Box<dyn Error>> {
     Ok(value[field].as_u64().filter(|n| *n > 0).ok_or("missing or invalid provider ID")?)
 }
@@ -603,6 +615,25 @@ mod tests {
         assert!(parse_job(&job, 4, 2, "abc").is_err());
         job["steps"] = Value::Null;
         assert!(parse_job(&job, 4, 2, "abc").is_err());
+    }
+    #[test]
+    fn exact_head_review_controls() {
+        let head = "a".repeat(40);
+        let old = "b".repeat(40);
+        let review = |id: u64, user: &str, state: &str, sha: &str| serde_json::json!({
+            "id": id, "user": {"login": user}, "state": state, "commit_id": sha,
+            "submitted_at": format!("2026-12-07T00:00:{id:02}Z")
+        });
+        let good = review(1, "Reviewer", "APPROVED", &head);
+        let stale = review(2, "Other", "APPROVED", &old);
+        let own = review(3, "AUTHOR", "APPROVED", &head);
+        let comment = review(4, "reviewer", "COMMENTED", &head);
+        assert_eq!(exact_head_approvals(&[good.clone(), stale, own, comment], "author", &head).unwrap(), vec!["reviewer".to_owned()]);
+        for state in ["CHANGES_REQUESTED", "DISMISSED"] {
+            let revoke = review(5, "reviewer", state, &head);
+            assert!(exact_head_approvals(&[revoke, good.clone()], "author", &head).unwrap().is_empty());
+        }
+        assert!(exact_head_approvals(&[good.clone(), good], "author", &head).is_err());
     }
     #[test]
     fn draft_never_becomes_eligible() {
