@@ -509,6 +509,14 @@ fn apply_reviewed_rename(worktree: &Path, reference: &str, rename: &ReviewedRena
         if edited.prior_blob==rename.blob && edited.incoming_blob==rename.blob {
             return Err(err("edited rename requires a changed original blob"));
         }
+        // Identical stage 2/3 blobs alone are insufficient: both may contain
+        // synthesized conflict markers. Independently require a clean
+        // content merge of the pinned original blobs and exact output bytes.
+        // Git without --object-id support fails closed.
+        let merged=git(worktree,["merge-file","--object-id","-p","--diff-algorithm=histogram",
+            edited.prior_blob.as_str(),rename.blob.as_str(),edited.incoming_blob.as_str()])?.stdout;
+        let staged=git(worktree,["cat-file","blob",edited.merged_stage_blob.as_str()])?.stdout;
+        if merged!=staged { return Err(err("edited rename clean merge differs from reviewed stage")); }
         original_values[1].1=edited.prior_blob.clone();
         original_values[2].1=edited.incoming_blob.clone();
         stage_values[1].1=edited.merged_stage_blob.clone();
