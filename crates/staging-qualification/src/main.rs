@@ -58,6 +58,15 @@ struct JobEvidence {
     status: String,
     conclusion: Option<String>,
     executed_steps: u32,
+    #[serde(default)]
+    steps: Vec<StepEvidence>,
+}
+#[derive(Debug, Deserialize)]
+struct StepEvidence {
+    number: u32,
+    name: String,
+    status: String,
+    conclusion: Option<String>,
 }
 #[derive(Debug, Deserialize)]
 struct NegativeControl {
@@ -88,6 +97,8 @@ struct Policy {
     required_workflows: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     required_jobs: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    #[serde(default)]
+    required_material_steps: BTreeMap<String, BTreeMap<String, BTreeMap<String, Vec<String>>>>,
     required_negative_controls: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     required_formal_checks: BTreeMap<String, Vec<String>>,
@@ -113,6 +124,31 @@ struct QualificationReport {
     reasons: Vec<String>,
     remote_promotion_allowed: bool,
 }
+// This is structural evidence only; the caller must authenticate the workflow and policy.
+fn material_steps_ok(job: &JobEvidence, required: &[String]) -> bool {
+    if required.is_empty() || !unique_nonempty_names(required) || job.steps.is_empty() {
+        return false;
+    }
+    let mut numbers = BTreeSet::new();
+    if !job.steps.iter().all(|s| {
+        s.number > 0 && numbers.insert(s.number) && !s.name.trim().is_empty()
+            && s.status == "completed"
+    }) {
+        return false;
+    }
+    let executed = job.steps.iter().filter(|s| {
+        matches!(s.conclusion.as_deref(), Some("success" | "failure" | "cancelled"))
+    }).count();
+    if executed != job.executed_steps as usize {
+        return false;
+    }
+    required.iter().all(|name| {
+        let mut matches = job.steps.iter().filter(|s| &s.name == name);
+        matches.next().is_some_and(|s| s.conclusion.as_deref() == Some("success"))
+            && matches.next().is_none()
+    })
+}
+
 fn valid_sha(s: &str) -> bool {
     (s.len() == 40 || s.len() == 64)
         && s.bytes()
@@ -331,6 +367,18 @@ fn validate(
             reasons.push(format!("REQUIRED_JOB_ROSTER_MISMATCH:{name}"));
             continue;
         }
+        let Some(material_policy) = policy.required_material_steps
+            .get(&candidate.repository).and_then(|m| m.get(name)) else {
+            reasons.push(format!("NO_REQUIRED_MATERIAL_STEP_POLICY:{name}"));
+            continue;
+        };
+        if material_policy.len() != expected_jobs.len()
+            || !run.jobs.iter().all(|job| material_policy.get(&job.name)
+                .is_some_and(|required| material_steps_ok(job, required)))
+        {
+            reasons.push(format!("REQUIRED_MATERIAL_STEPS_NOT_VERIFIED:{name}"));
+            continue;
+        }
         let step_sum = run
             .jobs
             .iter()
@@ -517,6 +565,14 @@ mod tests {
             pushed: false,
         }
     }
+    fn test_steps(count: u32) -> Vec<StepEvidence> {
+        (1..=count).map(|number| StepEvidence {
+            number,
+            name: if number == 1 { "Execute tests".into() } else { format!("Other {number}") },
+            status: "completed".into(),
+            conclusion: Some("success".into()),
+        }).collect()
+    }
     fn workflow(id: u64, sha: &str, status: &str, conclusion: Option<&str>) -> WorkflowRun {
         WorkflowRun {
             id,
@@ -533,6 +589,7 @@ mod tests {
                 status: "completed".into(),
                 conclusion: Some("success".into()),
                 executed_steps: 3,
+                steps: test_steps(3),
             }],
         }
     }
@@ -582,6 +639,12 @@ mod tests {
             required_jobs: BTreeMap::from([(
                 "atto-lang/atto-source.rs".into(),
                 BTreeMap::from([("CI".into(), vec!["tests".into()])]),
+            )]),
+            required_material_steps: BTreeMap::from([(
+                "atto-lang/atto-source.rs".into(),
+                BTreeMap::from([("CI".into(), BTreeMap::from([(
+                    "tests".into(), vec!["Execute tests".into()],
+                )]))]),
             )]),
             required_negative_controls: BTreeMap::from([(
                 "atto-lang/atto-source.rs".into(),
@@ -741,6 +804,7 @@ mod tests {
             status: "completed".into(),
             conclusion: Some("success".into()),
             executed_steps: 1,
+            steps: test_steps(1),
         });
         assert_eq!(
             validate(&candidate(), &e, &policy()).status,
@@ -836,6 +900,8 @@ mod tests {
             .get_mut("CI")
             .unwrap()
             .push("native-aot".into());
+        p.required_material_steps.get_mut("atto-lang/atto-source.rs").unwrap()
+            .get_mut("CI").unwrap().insert("native-aot".into(), vec!["Execute tests".into()]);
         for first in 0..3 {
             for second in 0..3 {
                 for first_steps in 0..3 {
@@ -847,12 +913,14 @@ mod tests {
                                 let run = &mut e.workflow_runs[0];
                                 run.jobs[0].name = names[first].into();
                                 run.jobs[0].executed_steps = first_steps;
+                                run.jobs[0].steps = test_steps(first_steps);
                                 run.jobs.push(JobEvidence {
                                     id: if replay { 19 } else { 20 },
                                     name: names[second].into(),
                                     status: "completed".into(),
                                     conclusion: Some("success".into()),
                                     executed_steps: second_steps,
+                                    steps: test_steps(second_steps),
                                 });
                                 run.executed_steps = total;
                                 let expected = ((first == 0 && second == 1)
@@ -873,6 +941,28 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn material_step_receipts_fail_closed() {
+        let mut e = evidence();
+        let mut p = policy();
+        p.required_material_steps.clear();
+        assert_eq!(validate(&candidate(), &e, &p).status, QualificationStatus::Blocked);
+        e.workflow_runs[0].jobs[0].steps.clear();
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        let mut e = evidence();
+        e.workflow_runs[0].jobs[0].steps[0].name = "Set up job".into();
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        let mut e = evidence();
+        e.workflow_runs[0].jobs[0].steps[0].conclusion = Some("skipped".into());
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        let mut e = evidence();
+        e.workflow_runs[0].jobs[0].steps[1].name = "Execute tests".into();
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        let mut e = evidence();
+        e.workflow_runs[0].jobs[0].steps[1].number = 1;
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+    }
+
     #[test]
     fn missing_required_checks_block() {
         let mut p = policy();
