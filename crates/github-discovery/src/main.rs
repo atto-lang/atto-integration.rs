@@ -359,7 +359,7 @@ fn exact_head_approvals(reviews: &[Value], author: &str, author_id: u64, head: &
     let mut ids = std::collections::BTreeSet::new();
     let mut logins = std::collections::BTreeMap::<String, u64>::new();
     let mut accounts = std::collections::BTreeMap::<u64, String>::new();
-    let mut latest = std::collections::BTreeMap::<u64, (&str, u64, &str, &str, String)>::new();
+    let mut latest = std::collections::BTreeMap::<u64, (&str, bool, String)>::new();
     logins.insert(author.to_ascii_lowercase(), author_id);
     accounts.insert(author_id, author.to_ascii_lowercase());
     for review in reviews {
@@ -380,12 +380,27 @@ fn exact_head_approvals(reviews: &[Value], author: &str, author_id: u64, head: &
         if user_id == author_id { continue; }
         let time = review["submitted_at"].as_str().filter(|s| canonical_review_time(s)).ok_or("invalid review timestamp")?;
         let commit = review["commit_id"].as_str().filter(|s| valid_oid(s)).ok_or("invalid reviewed commit")?;
-        if latest.get(&user_id).map_or(true, |prior| (time, id) > (prior.0, prior.1)) {
-            latest.insert(user_id, (time, id, state, commit, key));
+        let approves_head = state == "APPROVED" && commit == head;
+        // Review IDs establish identity, not independently authenticated chronology.
+        // All decisive reviews at the latest UTC second must approve this head.
+        match latest.entry(user_id) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert((time, approves_head, key));
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                let prior = entry.get_mut();
+                if time > prior.0 {
+                    *prior = (time, approves_head, key);
+                } else if time == prior.0 {
+                    prior.1 &= approves_head;
+                }
+            }
         }
     }
-    let mut approved: Vec<_> = latest.into_values().filter_map(|(_, _, state, commit, user)|
-        (state == "APPROVED" && commit == head).then_some(user)).collect();
+    let mut approved: Vec<_> = latest
+        .into_values()
+        .filter_map(|(_, approves_head, user)| approves_head.then_some(user))
+        .collect();
     approved.sort();
     Ok(approved)
 }
@@ -724,6 +739,43 @@ mod tests {
         assert!(exact_head_approvals(&[good, malformed], "author", 1, &head).is_err());
         for t in ["2024-02-29T23:59:59Z", "2000-02-29T00:00:00Z"] { assert!(canonical_review_time(t)); }
         for t in ["1900-02-29T00:00:00Z", "2026-02-29T00:00:00Z", "2026-01-01T24:00:00Z", "2026-01-01T00:00:60Z", "2026-01-01T00:00:00+00:00"] { assert!(!canonical_review_time(t)); }
+    }
+    #[test]
+    fn same_second_decisive_reviews_fail_closed_in_both_orders() {
+        let head = "a".repeat(40);
+        let old = "b".repeat(40);
+        let review = |id: u64, state: &str, sha: &str, time: &str| {
+            serde_json::json!({
+                "id": id, "user": {"login": "reviewer", "id": 2},
+                "state": state, "commit_id": sha, "submitted_at": time
+            })
+        };
+        let time = "2026-12-08T00:00:01Z";
+        for (state, sha) in [
+            ("CHANGES_REQUESTED", head.as_str()),
+            ("DISMISSED", head.as_str()),
+            ("APPROVED", old.as_str()),
+        ] {
+            for (a, b) in [(1, 2), (2, 1)] {
+                let good = review(a, "APPROVED", &head, time);
+                let bad = review(b, state, sha, time);
+                for order in [[good.clone(), bad.clone()], [bad.clone(), good.clone()]] {
+                    assert!(exact_head_approvals(&order, "author", 1, &head)
+                        .unwrap().is_empty());
+                }
+                let later = review(3, "APPROVED", &head, "2026-12-08T00:00:02Z");
+                assert_eq!(
+                    exact_head_approvals(&[good, bad, later], "author", 1, &head).unwrap(),
+                    vec!["reviewer".to_owned()]
+                );
+            }
+        }
+        let a = review(1, "APPROVED", &head, time);
+        let b = review(2, "APPROVED", &head, time);
+        assert_eq!(
+            exact_head_approvals(&[a, b], "author", 1, &head).unwrap(),
+            vec!["reviewer".to_owned()]
+        );
     }
     #[test]
     fn draft_never_becomes_eligible() {
