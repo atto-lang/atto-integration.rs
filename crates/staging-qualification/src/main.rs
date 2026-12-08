@@ -35,6 +35,8 @@ struct FormalCheck{
 #[derive(Debug,Deserialize)]
 struct Policy{
  required_workflows:BTreeMap<String,Vec<String>>,
+ // Repository -> workflow -> exact required job names (matrix labels included).
+ #[serde(default)]required_jobs:BTreeMap<String,BTreeMap<String,Vec<String>>>,
  required_negative_controls:BTreeMap<String,Vec<String>>,
  #[serde(default)]required_formal_checks:BTreeMap<String,Vec<String>>,
 }
@@ -114,7 +116,19 @@ fn validate(candidate:&CandidateReceipt,evidence:&QualificationEvidence,policy:&
   let Some(run)=latest.filter(|r|r.head_sha==candidate.candidate_commit_sha) else{
    reasons.push(format!("REQUIRED_WORKFLOW_MISSING_OR_STALE:{name}"));continue;
   };
-  let run_ok=run.id>0&&!run.url.trim().is_empty()&&!run.created_at.trim().is_empty()
+  let Some(expected_jobs)=policy.required_jobs.get(&candidate.repository).and_then(|m|m.get(name)) else{
+   reasons.push(format!("NO_REQUIRED_JOB_ROSTER:{name}"));continue;
+  };
+  if expected_jobs.is_empty()||!unique_nonempty_names(expected_jobs){
+   reasons.push(format!("INVALID_REQUIRED_JOB_ROSTER:{name}"));continue;
+  }
+  let actual_jobs=run.jobs.iter().map(|j|j.name.as_str()).collect::<BTreeSet<_>>();
+  let expected_names=expected_jobs.iter().map(String::as_str).collect::<BTreeSet<_>>();
+  if actual_jobs!=expected_names||run.jobs.len()!=expected_jobs.len(){
+   reasons.push(format!("REQUIRED_JOB_ROSTER_MISMATCH:{name}"));continue;
+  }
+  let step_sum=run.jobs.iter().map(|j|u64::from(j.executed_steps)).sum::<u64>();
+  let run_ok=step_sum==u64::from(run.executed_steps)&&run.id>0&&!run.url.trim().is_empty()&&!run.created_at.trim().is_empty()
    &&run.status=="completed"&&run.conclusion.as_deref()==Some("success")
    &&run.executed_steps>0&&!run.jobs.is_empty()
    &&{
@@ -179,11 +193,11 @@ fn main()->ExitCode{match run(){Ok(true)=>ExitCode::SUCCESS,Ok(false)=>ExitCode:
 mod tests{
  use super::*;
  fn candidate()->CandidateReceipt{CandidateReceipt{schema_version:1,manifest_sha256:"a".repeat(64),repository:"atto-lang/atto-source.rs".into(),batch_index:0,base_sha:"b".repeat(40),candidate_ref:format!("refs/atto-integration/candidates/{}/batch-0","a".repeat(64)),candidate_commit_sha:"c".repeat(40),candidate_tree_sha:"d".repeat(40),source_prs:vec![SourcePr{repository:"atto-lang/atto-source.rs".into(),number:10,head_sha:"e".repeat(40),merge_commit_sha:"f".repeat(40)}],local_only:true,pushed:false}}
- fn workflow(id:u64,sha:&str,status:&str,conclusion:Option<&str>)->WorkflowRun{WorkflowRun{id,name:"CI".into(),created_at:format!("2026-12-06T00:00:{id:02}Z"),url:format!("https://github.com/atto-lang/test/actions/runs/{id}"),head_sha:sha.into(),status:status.into(),conclusion:conclusion.map(str::to_owned),executed_steps:4,jobs:vec![JobEvidence{id:9,name:"tests".into(),status:"completed".into(),conclusion:Some("success".into()),executed_steps:3}]}}
+ fn workflow(id:u64,sha:&str,status:&str,conclusion:Option<&str>)->WorkflowRun{WorkflowRun{id,name:"CI".into(),created_at:format!("2026-12-06T00:00:{id:02}Z"),url:format!("https://github.com/atto-lang/test/actions/runs/{id}"),head_sha:sha.into(),status:status.into(),conclusion:conclusion.map(str::to_owned),executed_steps:3,jobs:vec![JobEvidence{id:9,name:"tests".into(),status:"completed".into(),conclusion:Some("success".into()),executed_steps:3}]}}
  fn control(id:u64,sha:&str,status:&str)->NegativeControl{NegativeControl{id,name:"negative-ownership".into(),created_at:format!("2026-12-06T00:00:{id:02}Z"),candidate_commit_sha:sha.into(),status:status.into(),executed_tests:12,assertions:12,evidence_sha:"8".repeat(40),evidence_url:"https://example.test/negative-control".into()}}
  fn formal(id:u64,sha:&str,status:&str)->FormalCheck{FormalCheck{id,name:"ownership-invariant".into(),created_at:format!("2026-12-06T00:00:{id:02}Z"),subject_sha:sha.into(),status:status.into(),tool:"z3".into(),tool_version:"4.13.0".into(),evidence_sha:"9".repeat(40),evidence_url:"https://example.test/proof".into()}}
  fn evidence()->QualificationEvidence{QualificationEvidence{schema_version:1,candidate_commit_sha:"c".repeat(40),candidate_tree_sha:"d".repeat(40),manifest_sha256:"a".repeat(64),workflow_runs:vec![workflow(1,&"c".repeat(40),"completed",Some("success"))],negative_controls:vec![control(1,&"c".repeat(40),"PASSED")],formal_checks:vec![formal(1,&"c".repeat(40),"PROVED")]}}
- fn policy()->Policy{Policy{required_workflows:BTreeMap::from([("atto-lang/atto-source.rs".into(),vec!["CI".into()])]),required_negative_controls:BTreeMap::from([("atto-lang/atto-source.rs".into(),vec!["negative-ownership".into()])]),required_formal_checks:BTreeMap::from([("atto-lang/atto-source.rs".into(),vec!["ownership-invariant".into()])])}}
+ fn policy()->Policy{Policy{required_workflows:BTreeMap::from([("atto-lang/atto-source.rs".into(),vec!["CI".into()])]),required_jobs:BTreeMap::from([("atto-lang/atto-source.rs".into(),BTreeMap::from([("CI".into(),vec!["tests".into()])]))]),required_negative_controls:BTreeMap::from([("atto-lang/atto-source.rs".into(),vec!["negative-ownership".into()])]),required_formal_checks:BTreeMap::from([("atto-lang/atto-source.rs".into(),vec!["ownership-invariant".into()])])}}
  #[test]fn exact_candidate_with_all_evidence_qualifies(){let report=validate(&candidate(),&evidence(),&policy());assert_eq!(report.status,QualificationStatus::Qualified);assert!(!report.remote_promotion_allowed);}
  #[test]fn wrong_evidence_names_do_not_satisfy_required_policy(){
   let mut e=evidence();
@@ -206,7 +220,7 @@ mod tests{
  #[test]fn candidate_commit_mismatch_blocks(){let mut e=evidence();e.candidate_commit_sha="0".repeat(40);assert!(validate(&candidate(),&e,&policy()).reasons.contains(&"EVIDENCE_CANDIDATE_COMMIT_MISMATCH".into()));}
  #[test]fn stale_workflow_head_blocks(){let mut e=evidence();e.workflow_runs[0].head_sha="0".repeat(40);assert!(validate(&candidate(),&e,&policy()).reasons.iter().any(|r|r.contains("WORKFLOW_MISSING_OR_STALE")));}
  #[test]fn zero_step_job_blocks(){let mut e=evidence();e.workflow_runs[0].jobs[0].executed_steps=0;assert!(validate(&candidate(),&e,&policy()).reasons.iter().any(|r|r.contains("WORKFLOW_NOT_EXECUTED")));}
- #[test]fn empty_jobs_block(){let mut e=evidence();e.workflow_runs[0].jobs.clear();assert!(validate(&candidate(),&e,&policy()).reasons.iter().any(|r|r.contains("WORKFLOW_NOT_EXECUTED")));}
+ #[test]fn empty_jobs_block(){let mut e=evidence();e.workflow_runs[0].jobs.clear();assert!(validate(&candidate(),&e,&policy()).reasons.iter().any(|r|r.contains("REQUIRED_JOB_ROSTER_MISMATCH")));}
  #[test]fn newer_failed_run_overrides_old_success(){let mut e=evidence();e.workflow_runs.push(workflow(2,&"c".repeat(40),"completed",Some("failure")));assert!(validate(&candidate(),&e,&policy()).reasons.iter().any(|r|r.contains("WORKFLOW_NOT_EXECUTED")));}
  #[test]fn newer_negative_control_failure_overrides_success(){let mut e=evidence();e.negative_controls.push(control(2,&"c".repeat(40),"FAILED"));assert!(validate(&candidate(),&e,&policy()).reasons.iter().any(|r|r.contains("NEGATIVE_CONTROL_NOT_PASSED")));}
  #[test]fn negative_control_zero_tests_blocks(){let mut e=evidence();e.negative_controls[0].executed_tests=0;assert!(validate(&candidate(),&e,&policy()).reasons.iter().any(|r|r.contains("NEGATIVE_CONTROL_NOT_PASSED")));}
@@ -237,6 +251,29 @@ mod tests{
  #[test]fn timestamp_calendar_controls(){
   for t in ["2000-02-29T23:59:59Z","2026-12-07T00:00:00Z"]{assert!(canonical_timestamp(t));}
   for t in ["1900-02-29T00:00:00Z","2026-04-31T00:00:00Z","2026-12-07T24:00:00Z","2026-12-07T00:00:60Z","2026-00-07T00:00:00Z","0000-01-01T00:00:00Z"]{assert!(!canonical_timestamp(t));}
+ }
+ #[test]fn missing_or_truncated_job_roster_blocks(){
+  let mut p=policy();p.required_jobs.clear();
+  assert_eq!(validate(&candidate(),&evidence(),&p).status,QualificationStatus::Blocked);
+  let mut p=policy();p.required_jobs.get_mut("atto-lang/atto-source.rs").unwrap().get_mut("CI").unwrap().push("native-aot".into());
+  assert_eq!(validate(&candidate(),&evidence(),&p).status,QualificationStatus::Blocked);
+  let mut e=evidence();e.workflow_runs[0].jobs[0].name="not-tests".into();
+  assert_eq!(validate(&candidate(),&e,&policy()).status,QualificationStatus::Blocked);
+ }
+ #[test]fn inconsistent_step_totals_block(){
+  let mut e=evidence();e.workflow_runs[0].executed_steps=4;
+  assert_eq!(validate(&candidate(),&e,&policy()).status,QualificationStatus::Blocked);
+  let mut e=evidence();e.workflow_runs[0].executed_steps=1;
+  assert_eq!(validate(&candidate(),&e,&policy()).status,QualificationStatus::Blocked);
+ }
+ #[test]fn multi_job_roster_requires_each_job_exactly_once(){
+  let mut p=policy();p.required_jobs.get_mut("atto-lang/atto-source.rs").unwrap().get_mut("CI").unwrap().push("native-aot".into());
+  let mut e=evidence();
+  e.workflow_runs[0].jobs.push(JobEvidence{id:10,name:"native-aot".into(),status:"completed".into(),conclusion:Some("success".into()),executed_steps:2});
+  e.workflow_runs[0].executed_steps=5;
+  assert_eq!(validate(&candidate(),&e,&p).status,QualificationStatus::Qualified);
+  e.workflow_runs[0].jobs[1].name="tests".into();
+  assert_eq!(validate(&candidate(),&e,&p).status,QualificationStatus::Blocked);
  }
  #[test]fn missing_required_checks_block(){let mut p=policy();p.required_workflows.clear();assert!(validate(&candidate(),&evidence(),&p).reasons.contains(&"NO_REQUIRED_WORKFLOW_POLICY".into()));}
 }
