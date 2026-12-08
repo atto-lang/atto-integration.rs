@@ -318,13 +318,24 @@ fn validate(
             reasons.push(format!("INVALID_REQUIRED_JOB_ROSTER:{name}"));
             continue;
         }
-        let actual_jobs = run.jobs.iter().map(|j| j.name.as_str()).collect::<BTreeSet<_>>();
-        let expected_names = expected_jobs.iter().map(String::as_str).collect::<BTreeSet<_>>();
+        let actual_jobs = run
+            .jobs
+            .iter()
+            .map(|j| j.name.as_str())
+            .collect::<BTreeSet<_>>();
+        let expected_names = expected_jobs
+            .iter()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>();
         if actual_jobs != expected_names || run.jobs.len() != expected_jobs.len() {
             reasons.push(format!("REQUIRED_JOB_ROSTER_MISMATCH:{name}"));
             continue;
         }
-        let step_sum = run.jobs.iter().map(|j| u64::from(j.executed_steps)).sum::<u64>();
+        let step_sum = run
+            .jobs
+            .iter()
+            .map(|j| u64::from(j.executed_steps))
+            .sum::<u64>();
         let run_ok = step_sum == u64::from(run.executed_steps)
             && run.id > 0
             && !run.url.trim().is_empty()
@@ -785,26 +796,46 @@ mod tests {
         extra.jobs[0].id = e.workflow_runs[0].jobs[0].id;
         e.workflow_runs.push(extra);
         let report = validate(&candidate(), &e, &policy());
-        assert!(report.reasons.iter().any(|r| r == "INVALID_OR_REUSED_GLOBAL_JOB_ID"));
+        assert!(report
+            .reasons
+            .iter()
+            .any(|r| r == "INVALID_OR_REUSED_GLOBAL_JOB_ID"));
         e.workflow_runs[1].jobs[0].id = 29;
-        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Qualified);
+        assert_eq!(
+            validate(&candidate(), &e, &policy()).status,
+            QualificationStatus::Qualified
+        );
     }
     #[test]
     fn job_roster_and_step_total_are_mandatory() {
         let mut p = policy();
         p.required_jobs.clear();
-        assert_eq!(validate(&candidate(), &evidence(), &p).status, QualificationStatus::Blocked);
+        assert_eq!(
+            validate(&candidate(), &evidence(), &p).status,
+            QualificationStatus::Blocked
+        );
         let mut e = evidence();
         e.workflow_runs[0].executed_steps = 4;
-        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        assert_eq!(
+            validate(&candidate(), &e, &policy()).status,
+            QualificationStatus::Blocked
+        );
         e.workflow_runs[0].executed_steps = 3;
         e.workflow_runs[0].jobs[0].name = "wrong-name".into();
-        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        assert_eq!(
+            validate(&candidate(), &e, &policy()).status,
+            QualificationStatus::Blocked
+        );
     }
     #[test]
     fn bounded_roster_replay_and_step_consistency() {
         let mut p = policy();
-        p.required_jobs.get_mut("atto-lang/atto-source.rs").unwrap().get_mut("CI").unwrap().push("native-aot".into());
+        p.required_jobs
+            .get_mut("atto-lang/atto-source.rs")
+            .unwrap()
+            .get_mut("CI")
+            .unwrap()
+            .push("native-aot".into());
         for first in 0..3 {
             for second in 0..3 {
                 for first_steps in 0..3 {
@@ -824,10 +855,17 @@ mod tests {
                                     executed_steps: second_steps,
                                 });
                                 run.executed_steps = total;
-                                let expected = ((first == 0 && second == 1) || (first == 1 && second == 0))
-                                    && first_steps > 0 && second_steps > 0
-                                    && total == first_steps + second_steps && !replay;
-                                assert_eq!(validate(&candidate(), &e, &p).status == QualificationStatus::Qualified, expected);
+                                let expected = ((first == 0 && second == 1)
+                                    || (first == 1 && second == 0))
+                                    && first_steps > 0
+                                    && second_steps > 0
+                                    && total == first_steps + second_steps
+                                    && !replay;
+                                assert_eq!(
+                                    validate(&candidate(), &e, &p).status
+                                        == QualificationStatus::Qualified,
+                                    expected
+                                );
                             }
                         }
                     }
