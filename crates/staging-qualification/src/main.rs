@@ -86,6 +86,8 @@ struct FormalCheck {
 #[derive(Debug, Deserialize)]
 struct Policy {
     required_workflows: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    required_jobs: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     required_negative_controls: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     required_formal_checks: BTreeMap<String, Vec<String>>,
@@ -262,6 +264,15 @@ fn validate(
     if !unique_receipts(&evidence.workflow_runs, |x| x.id, |x| x.created_at.as_str()) {
         reasons.push("INVALID_OR_DUPLICATE_WORKFLOW_ID_OR_TIMESTAMP".into());
     }
+    let mut all_job_ids = BTreeSet::new();
+    if !evidence
+        .workflow_runs
+        .iter()
+        .flat_map(|r| r.jobs.iter())
+        .all(|j| j.id > 0 && all_job_ids.insert(j.id))
+    {
+        reasons.push("INVALID_OR_REUSED_GLOBAL_JOB_ID".into());
+    }
     if !unique_receipts(
         &evidence.negative_controls,
         |x| x.id,
@@ -295,7 +306,27 @@ fn validate(
             reasons.push(format!("REQUIRED_WORKFLOW_MISSING_OR_STALE:{name}"));
             continue;
         };
-        let run_ok = run.id > 0
+        let Some(expected_jobs) = policy
+            .required_jobs
+            .get(&candidate.repository)
+            .and_then(|m| m.get(name))
+        else {
+            reasons.push(format!("NO_REQUIRED_JOB_ROSTER:{name}"));
+            continue;
+        };
+        if expected_jobs.is_empty() || !unique_nonempty_names(expected_jobs) {
+            reasons.push(format!("INVALID_REQUIRED_JOB_ROSTER:{name}"));
+            continue;
+        }
+        let actual_jobs = run.jobs.iter().map(|j| j.name.as_str()).collect::<BTreeSet<_>>();
+        let expected_names = expected_jobs.iter().map(String::as_str).collect::<BTreeSet<_>>();
+        if actual_jobs != expected_names || run.jobs.len() != expected_jobs.len() {
+            reasons.push(format!("REQUIRED_JOB_ROSTER_MISMATCH:{name}"));
+            continue;
+        }
+        let step_sum = run.jobs.iter().map(|j| u64::from(j.executed_steps)).sum::<u64>();
+        let run_ok = step_sum == u64::from(run.executed_steps)
+            && run.id > 0
             && !run.url.trim().is_empty()
             && !run.created_at.trim().is_empty()
             && run.status == "completed"
@@ -484,9 +515,9 @@ mod tests {
             head_sha: sha.into(),
             status: status.into(),
             conclusion: conclusion.map(str::to_owned),
-            executed_steps: 4,
+            executed_steps: 3,
             jobs: vec![JobEvidence {
-                id: 9,
+                id: id * 10 + 9,
                 name: "tests".into(),
                 status: "completed".into(),
                 conclusion: Some("success".into()),
@@ -536,6 +567,10 @@ mod tests {
             required_workflows: BTreeMap::from([(
                 "atto-lang/atto-source.rs".into(),
                 vec!["CI".into()],
+            )]),
+            required_jobs: BTreeMap::from([(
+                "atto-lang/atto-source.rs".into(),
+                BTreeMap::from([("CI".into(), vec!["tests".into()])]),
             )]),
             required_negative_controls: BTreeMap::from([(
                 "atto-lang/atto-source.rs".into(),
@@ -615,7 +650,7 @@ mod tests {
         assert!(validate(&candidate(), &e, &policy())
             .reasons
             .iter()
-            .any(|r| r.contains("WORKFLOW_NOT_EXECUTED")));
+            .any(|r| r.contains("REQUIRED_JOB_ROSTER_MISMATCH")));
     }
     #[test]
     fn newer_failed_run_overrides_old_success() {
@@ -690,7 +725,7 @@ mod tests {
     fn duplicate_jobs_and_policy_block() {
         let mut e = evidence();
         e.workflow_runs[0].jobs.push(JobEvidence {
-            id: 9,
+            id: 19,
             name: "other".into(),
             status: "completed".into(),
             conclusion: Some("success".into()),
@@ -740,6 +775,64 @@ mod tests {
             "0000-01-01T00:00:00Z",
         ] {
             assert!(!canonical_timestamp(t));
+        }
+    }
+    #[test]
+    fn global_job_replay_blocks_even_in_unrelated_workflow() {
+        let mut e = evidence();
+        let mut extra = workflow(2, &"c".repeat(40), "completed", Some("success"));
+        extra.name = "other-workflow".into();
+        extra.jobs[0].id = e.workflow_runs[0].jobs[0].id;
+        e.workflow_runs.push(extra);
+        let report = validate(&candidate(), &e, &policy());
+        assert!(report.reasons.iter().any(|r| r == "INVALID_OR_REUSED_GLOBAL_JOB_ID"));
+        e.workflow_runs[1].jobs[0].id = 29;
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Qualified);
+    }
+    #[test]
+    fn job_roster_and_step_total_are_mandatory() {
+        let mut p = policy();
+        p.required_jobs.clear();
+        assert_eq!(validate(&candidate(), &evidence(), &p).status, QualificationStatus::Blocked);
+        let mut e = evidence();
+        e.workflow_runs[0].executed_steps = 4;
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        e.workflow_runs[0].executed_steps = 3;
+        e.workflow_runs[0].jobs[0].name = "wrong-name".into();
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+    }
+    #[test]
+    fn bounded_roster_replay_and_step_consistency() {
+        let mut p = policy();
+        p.required_jobs.get_mut("atto-lang/atto-source.rs").unwrap().get_mut("CI").unwrap().push("native-aot".into());
+        for first in 0..3 {
+            for second in 0..3 {
+                for first_steps in 0..3 {
+                    for second_steps in 0..3 {
+                        for total in 0..5 {
+                            for replay in [false, true] {
+                                let mut e = evidence();
+                                let names = ["tests", "native-aot", "unexpected"];
+                                let run = &mut e.workflow_runs[0];
+                                run.jobs[0].name = names[first].into();
+                                run.jobs[0].executed_steps = first_steps;
+                                run.jobs.push(JobEvidence {
+                                    id: if replay { 19 } else { 20 },
+                                    name: names[second].into(),
+                                    status: "completed".into(),
+                                    conclusion: Some("success".into()),
+                                    executed_steps: second_steps,
+                                });
+                                run.executed_steps = total;
+                                let expected = ((first == 0 && second == 1) || (first == 1 && second == 0))
+                                    && first_steps > 0 && second_steps > 0
+                                    && total == first_steps + second_steps && !replay;
+                                assert_eq!(validate(&candidate(), &e, &p).status == QualificationStatus::Qualified, expected);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     #[test]
