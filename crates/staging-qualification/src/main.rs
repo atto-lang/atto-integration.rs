@@ -50,6 +50,21 @@ struct QualificationReport{
 }
 fn valid_sha(s:&str)->bool{(s.len()==40||s.len()==64)&&s.bytes().all(|b|b.is_ascii_hexdigit())}
 fn valid_repo(s:&str)->bool{s.split('/').count()==2&&s.split('/').all(|p|!p.is_empty()&&p.chars().all(|c|c.is_ascii_alphanumeric()||matches!(c,'-'|'_'|'.')))}
+// Only canonical UTC timestamps are accepted, making lexical ordering chronological.
+fn valid_timestamp(value:&str)->bool{
+ let b=value.as_bytes();
+ if b.len()!=20||b[4]!=b'-'||b[7]!=b'-'||b[10]!=b'T'||b[13]!=b':'||b[16]!=b':'||b[19]!=b'Z'{return false;}
+ for i in [0,1,2,3,5,6,8,9,11,12,14,15,17,18]{if !b[i].is_ascii_digit(){return false;}}
+ let year=value[0..4].parse::<u32>().unwrap_or(0);
+ let month=value[5..7].parse::<u32>().unwrap_or(0);
+ let day=value[8..10].parse::<u32>().unwrap_or(0);
+ let hour=value[11..13].parse::<u32>().unwrap_or(99);
+ let minute=value[14..16].parse::<u32>().unwrap_or(99);
+ let second=value[17..19].parse::<u32>().unwrap_or(99);
+ let leap=year%4==0&&(year%100!=0||year%400==0);
+ let days=match month{1|3|5|7|8|10|12=>31,4|6|9|11=>30,2 if leap=>29,2=>28,_=>0};
+ year>0&&day>0&&day<=days&&hour<24&&minute<60&&second<60
+}
 fn latest_named<'a,T>(
  items:&'a[T],
  expected_name:&str,
@@ -57,9 +72,10 @@ fn latest_named<'a,T>(
  created_at:impl Fn(&T)->&str,
  id:impl Fn(&T)->u64,
 )->Option<&'a T>{
- items.iter()
-  .filter(|item|name(item)==expected_name)
-  .max_by(|a,b|created_at(a).cmp(created_at(b)).then(id(a).cmp(&id(b))))
+ let matching:Vec<_>=items.iter().filter(|item|name(item)==expected_name).collect();
+ let mut identities=BTreeSet::new();
+ if matching.iter().any(|item|id(item)==0||!valid_timestamp(created_at(item))||!identities.insert(id(item))){return None;}
+ matching.into_iter().max_by(|a,b|created_at(a).cmp(created_at(b)).then(id(a).cmp(&id(b)))
 }
 fn validate(candidate:&CandidateReceipt,evidence:&QualificationEvidence,policy:&Policy)->QualificationReport{
  let mut reasons=Vec::new();let mut qualified_workflows=Vec::new();
@@ -73,7 +89,7 @@ fn validate(candidate:&CandidateReceipt,evidence:&QualificationEvidence,policy:&
  if candidate.source_prs.is_empty(){reasons.push("SOURCE_PR_PROVENANCE_MISSING".into());}
  let mut source_ids=BTreeSet::new();
  for source in &candidate.source_prs{
-  if !valid_repo(&source.repository)||source.number==0||!valid_sha(&source.head_sha)||!valid_sha(&source.merge_commit_sha){reasons.push(format!("INVALID_SOURCE_PR_PROVENANCE:{}#{}",source.repository,source.number));}
+  if source.repository!=candidate.repository||!valid_repo(&source.repository)||source.number==0||!valid_sha(&source.head_sha)||!valid_sha(&source.merge_commit_sha){reasons.push(format!("INVALID_SOURCE_PR_PROVENANCE:{}#{}",source.repository,source.number));}
   if !source_ids.insert((source.repository.clone(),source.number)){reasons.push(format!("DUPLICATE_SOURCE_PR:{}#{}",source.repository,source.number));}
  }
  if evidence.schema_version!=1{reasons.push("UNSUPPORTED_QUALIFICATION_EVIDENCE_SCHEMA".into());}
@@ -91,6 +107,8 @@ fn validate(candidate:&CandidateReceipt,evidence:&QualificationEvidence,policy:&
   let run_ok=run.id>0&&!run.url.trim().is_empty()&&!run.created_at.trim().is_empty()
    &&run.status=="completed"&&run.conclusion.as_deref()==Some("success")
    &&run.executed_steps>0&&!run.jobs.is_empty()
+   &&run.jobs.iter().map(|j|j.id).collect::<BTreeSet<_>>().len()==run.jobs.len()
+   &&u64::from(run.executed_steps)==run.jobs.iter().map(|j|u64::from(j.executed_steps)).sum::<u64>()
    &&run.jobs.iter().all(|j|j.id>0&&!j.name.trim().is_empty()&&j.status=="completed"&&j.conclusion.as_deref()==Some("success")&&j.executed_steps>0);
   if run_ok{qualified_workflows.push(name.clone());}
   else{reasons.push(format!("REQUIRED_WORKFLOW_NOT_EXECUTED_AND_GREEN:{name}"));}
@@ -147,7 +165,7 @@ fn main()->ExitCode{match run(){Ok(true)=>ExitCode::SUCCESS,Ok(false)=>ExitCode:
 mod tests{
  use super::*;
  fn candidate()->CandidateReceipt{CandidateReceipt{schema_version:1,manifest_sha256:"a".repeat(64),repository:"atto-lang/atto-source.rs".into(),batch_index:0,base_sha:"b".repeat(40),candidate_ref:format!("refs/atto-integration/candidates/{}/batch-0","a".repeat(64)),candidate_commit_sha:"c".repeat(40),candidate_tree_sha:"d".repeat(40),source_prs:vec![SourcePr{repository:"atto-lang/atto-source.rs".into(),number:10,head_sha:"e".repeat(40),merge_commit_sha:"f".repeat(40)}],local_only:true,pushed:false}}
- fn workflow(id:u64,sha:&str,status:&str,conclusion:Option<&str>)->WorkflowRun{WorkflowRun{id,name:"CI".into(),created_at:format!("2026-12-06T00:00:{id:02}Z"),url:format!("https://github.com/atto-lang/test/actions/runs/{id}"),head_sha:sha.into(),status:status.into(),conclusion:conclusion.map(str::to_owned),executed_steps:4,jobs:vec![JobEvidence{id:9,name:"tests".into(),status:"completed".into(),conclusion:Some("success".into()),executed_steps:3}]}}
+ fn workflow(id:u64,sha:&str,status:&str,conclusion:Option<&str>)->WorkflowRun{WorkflowRun{id,name:"CI".into(),created_at:format!("2026-12-06T00:00:{id:02}Z"),url:format!("https://github.com/atto-lang/test/actions/runs/{id}"),head_sha:sha.into(),status:status.into(),conclusion:conclusion.map(str::to_owned),executed_steps:3,jobs:vec![JobEvidence{id:9,name:"tests".into(),status:"completed".into(),conclusion:Some("success".into()),executed_steps:3}]}}
  fn control(id:u64,sha:&str,status:&str)->NegativeControl{NegativeControl{id,name:"negative-ownership".into(),created_at:format!("2026-12-06T00:00:{id:02}Z"),candidate_commit_sha:sha.into(),status:status.into(),executed_tests:12,assertions:12,evidence_sha:"8".repeat(40),evidence_url:"https://example.test/negative-control".into()}}
  fn formal(id:u64,sha:&str,status:&str)->FormalCheck{FormalCheck{id,name:"ownership-invariant".into(),created_at:format!("2026-12-06T00:00:{id:02}Z"),subject_sha:sha.into(),status:status.into(),tool:"z3".into(),tool_version:"4.13.0".into(),evidence_sha:"9".repeat(40),evidence_url:"https://example.test/proof".into()}}
  fn evidence()->QualificationEvidence{QualificationEvidence{schema_version:1,candidate_commit_sha:"c".repeat(40),candidate_tree_sha:"d".repeat(40),manifest_sha256:"a".repeat(64),workflow_runs:vec![workflow(1,&"c".repeat(40),"completed",Some("success"))],negative_controls:vec![control(1,&"c".repeat(40),"PASSED")],formal_checks:vec![formal(1,&"c".repeat(40),"PROVED")]}}
@@ -180,5 +198,11 @@ mod tests{
  #[test]fn negative_control_zero_tests_blocks(){let mut e=evidence();e.negative_controls[0].executed_tests=0;assert!(validate(&candidate(),&e,&policy()).reasons.iter().any(|r|r.contains("NEGATIVE_CONTROL_NOT_PASSED")));}
  #[test]fn formal_counterexample_blocks(){let mut e=evidence();e.formal_checks[0].status="COUNTEREXAMPLE".into();assert!(validate(&candidate(),&e,&policy()).reasons.iter().any(|r|r.contains("FORMAL_CHECK_NOT_PROVED")));}
  #[test]fn candidate_cannot_be_marked_remote(){let mut c=candidate();c.local_only=false;assert!(validate(&c,&evidence(),&policy()).reasons.iter().any(|r|r.contains("CANDIDATE_NOT_LOCAL_ONLY")));}
+ #[test]fn rejects_ambiguous_duplicate_run_identity(){let mut e=evidence();e.workflow_runs.push(workflow(1,&"c".repeat(40),"completed",Some("failure")));assert_eq!(validate(&candidate(),&e,&policy()).status,QualificationStatus::Blocked);}
+ #[test]fn rejects_noncanonical_timestamp(){let mut e=evidence();e.workflow_runs[0].created_at="9999-99-99T99:99:99Z".into();assert_eq!(validate(&candidate(),&e,&policy()).status,QualificationStatus::Blocked);}
+ #[test]fn rejects_inconsistent_step_totals(){let mut e=evidence();e.workflow_runs[0].executed_steps=1;assert_eq!(validate(&candidate(),&e,&policy()).status,QualificationStatus::Blocked);}
+ #[test]fn rejects_duplicate_jobs(){let mut e=evidence();let r=&mut e.workflow_runs[0];r.executed_steps=6;r.jobs.push(JobEvidence{id:9,name:"other".into(),status:"completed".into(),conclusion:Some("success".into()),executed_steps:3});assert_eq!(validate(&candidate(),&e,&policy()).status,QualificationStatus::Blocked);}
+ #[test]fn rejects_cross_repository_provenance(){let mut c=candidate();c.source_prs[0].repository="other/repo".into();assert_eq!(validate(&c,&evidence(),&policy()).status,QualificationStatus::Blocked);}
+ #[test]fn canonical_timestamp_checks_calendar(){assert!(valid_timestamp("2024-02-29T23:59:59Z"));assert!(!valid_timestamp("2026-02-29T00:00:00Z"));assert!(!valid_timestamp("2026-12-07T00:00:00+00:00"));}
  #[test]fn missing_required_checks_block(){let mut p=policy();p.required_workflows.clear();assert!(validate(&candidate(),&evidence(),&p).reasons.contains(&"NO_REQUIRED_WORKFLOW_POLICY".into()));}
 }
