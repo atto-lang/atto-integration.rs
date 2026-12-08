@@ -104,6 +104,12 @@ fn validate(candidate:&CandidateReceipt,evidence:&QualificationEvidence,policy:&
  if evidence.manifest_sha256!=candidate.manifest_sha256{reasons.push("EVIDENCE_MANIFEST_MISMATCH".into());}
 
  if !unique_receipts(&evidence.workflow_runs,|x|x.id,|x|x.created_at.as_str()){reasons.push("INVALID_OR_DUPLICATE_WORKFLOW_ID_OR_TIMESTAMP".into());}
+ // GitHub Actions job IDs identify jobs globally, not just within one run.
+ // Reject reused job evidence even when it is attached to an unrelated run.
+ let mut all_job_ids=BTreeSet::new();
+ if !evidence.workflow_runs.iter().flat_map(|r|r.jobs.iter()).all(|j|j.id>0&&all_job_ids.insert(j.id)){
+  reasons.push("INVALID_OR_REUSED_GLOBAL_JOB_ID".into());
+ }
  if !unique_receipts(&evidence.negative_controls,|x|x.id,|x|x.created_at.as_str()){reasons.push("INVALID_OR_DUPLICATE_CONTROL_ID_OR_TIMESTAMP".into());}
  if !unique_receipts(&evidence.formal_checks,|x|x.id,|x|x.created_at.as_str()){reasons.push("INVALID_OR_DUPLICATE_FORMAL_ID_OR_TIMESTAMP".into());}
  let required_workflows=policy.required_workflows.get(&candidate.repository).cloned().unwrap_or_default();
@@ -179,7 +185,7 @@ fn main()->ExitCode{match run(){Ok(true)=>ExitCode::SUCCESS,Ok(false)=>ExitCode:
 mod tests{
  use super::*;
  fn candidate()->CandidateReceipt{CandidateReceipt{schema_version:1,manifest_sha256:"a".repeat(64),repository:"atto-lang/atto-source.rs".into(),batch_index:0,base_sha:"b".repeat(40),candidate_ref:format!("refs/atto-integration/candidates/{}/batch-0","a".repeat(64)),candidate_commit_sha:"c".repeat(40),candidate_tree_sha:"d".repeat(40),source_prs:vec![SourcePr{repository:"atto-lang/atto-source.rs".into(),number:10,head_sha:"e".repeat(40),merge_commit_sha:"f".repeat(40)}],local_only:true,pushed:false}}
- fn workflow(id:u64,sha:&str,status:&str,conclusion:Option<&str>)->WorkflowRun{WorkflowRun{id,name:"CI".into(),created_at:format!("2026-12-06T00:00:{id:02}Z"),url:format!("https://github.com/atto-lang/test/actions/runs/{id}"),head_sha:sha.into(),status:status.into(),conclusion:conclusion.map(str::to_owned),executed_steps:4,jobs:vec![JobEvidence{id:9,name:"tests".into(),status:"completed".into(),conclusion:Some("success".into()),executed_steps:3}]}}
+ fn workflow(id:u64,sha:&str,status:&str,conclusion:Option<&str>)->WorkflowRun{WorkflowRun{id,name:"CI".into(),created_at:format!("2026-12-06T00:00:{id:02}Z"),url:format!("https://github.com/atto-lang/test/actions/runs/{id}"),head_sha:sha.into(),status:status.into(),conclusion:conclusion.map(str::to_owned),executed_steps:4,jobs:vec![JobEvidence{id:id*10+9,name:"tests".into(),status:"completed".into(),conclusion:Some("success".into()),executed_steps:3}]}}
  fn control(id:u64,sha:&str,status:&str)->NegativeControl{NegativeControl{id,name:"negative-ownership".into(),created_at:format!("2026-12-06T00:00:{id:02}Z"),candidate_commit_sha:sha.into(),status:status.into(),executed_tests:12,assertions:12,evidence_sha:"8".repeat(40),evidence_url:"https://example.test/negative-control".into()}}
  fn formal(id:u64,sha:&str,status:&str)->FormalCheck{FormalCheck{id,name:"ownership-invariant".into(),created_at:format!("2026-12-06T00:00:{id:02}Z"),subject_sha:sha.into(),status:status.into(),tool:"z3".into(),tool_version:"4.13.0".into(),evidence_sha:"9".repeat(40),evidence_url:"https://example.test/proof".into()}}
  fn evidence()->QualificationEvidence{QualificationEvidence{schema_version:1,candidate_commit_sha:"c".repeat(40),candidate_tree_sha:"d".repeat(40),manifest_sha256:"a".repeat(64),workflow_runs:vec![workflow(1,&"c".repeat(40),"completed",Some("success"))],negative_controls:vec![control(1,&"c".repeat(40),"PASSED")],formal_checks:vec![formal(1,&"c".repeat(40),"PROVED")]}}
@@ -223,7 +229,7 @@ mod tests{
  }
  #[test]fn duplicate_jobs_and_policy_block(){
   let mut e=evidence();
-  e.workflow_runs[0].jobs.push(JobEvidence{id:9,name:"other".into(),status:"completed".into(),conclusion:Some("success".into()),executed_steps:1});
+  e.workflow_runs[0].jobs.push(JobEvidence{id:19,name:"other".into(),status:"completed".into(),conclusion:Some("success".into()),executed_steps:1});
   assert_eq!(validate(&candidate(),&e,&policy()).status,QualificationStatus::Blocked);
   let mut p=policy();p.required_workflows.values_mut().next().unwrap().push("CI".into());
   assert_eq!(validate(&candidate(),&evidence(),&p).status,QualificationStatus::Blocked);
@@ -237,6 +243,19 @@ mod tests{
  #[test]fn timestamp_calendar_controls(){
   for t in ["2000-02-29T23:59:59Z","2026-12-07T00:00:00Z"]{assert!(canonical_timestamp(t));}
   for t in ["1900-02-29T00:00:00Z","2026-04-31T00:00:00Z","2026-12-07T24:00:00Z","2026-12-07T00:00:60Z","2026-00-07T00:00:00Z","0000-01-01T00:00:00Z"]{assert!(!canonical_timestamp(t));}
+ }
+ #[test]fn globally_reused_job_id_blocks_even_under_different_workflow_name(){
+  let mut e=evidence();let mut extra=workflow(2,&"c".repeat(40),"completed",Some("success"));
+  extra.name="unrelated-workflow".into();extra.jobs[0].id=e.workflow_runs[0].jobs[0].id;
+  e.workflow_runs.push(extra);
+  let report=validate(&candidate(),&e,&policy());
+  assert_eq!(report.status,QualificationStatus::Blocked);
+  assert!(report.reasons.iter().any(|r|r=="INVALID_OR_REUSED_GLOBAL_JOB_ID"));
+ }
+ #[test]fn unique_jobs_across_workflows_remain_admissible(){
+  let mut e=evidence();let mut extra=workflow(2,&"c".repeat(40),"completed",Some("success"));
+  extra.name="unrelated-workflow".into();e.workflow_runs.push(extra);
+  assert_eq!(validate(&candidate(),&e,&policy()).status,QualificationStatus::Qualified);
  }
  #[test]fn missing_required_checks_block(){let mut p=policy();p.required_workflows.clear();assert!(validate(&candidate(),&evidence(),&p).reasons.contains(&"NO_REQUIRED_WORKFLOW_POLICY".into()));}
 }
