@@ -1,0 +1,14 @@
+{
+  "repositories": [
+    "atto-lang/atto-source.java",
+    "atto-lang/atto-source.rs",
+    "atto-lang/atto-source.llvm",
+    "atto-lang/atto-source.wasm",
+    "atto-lang/atto-source.net",
+    "atto-lang/atto-source.cranelift",
+    "atto-lang/atto-source.forge",
+    "atto-lang/atto-source.js",
+    "atto-lang/atto-source.wasmtime"
+  ],
+  "max_pull_requests_per_repository": 1000
+}

@@ -1,0 +1,4 @@
+repository = "atto-lang/atto-source.cranelift"
+backend = "cranelift"
+qualification_profile = "native-backend"
+required = true

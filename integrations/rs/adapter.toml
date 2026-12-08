@@ -1,0 +1,4 @@
+repository = "atto-lang/atto-source.rs"
+backend = "rs"
+qualification_profile = "compiler-backend"
+required = true

@@ -1,0 +1,783 @@
+//! Local Git materializer. Creates local refs only; never pushes or changes remote refs.
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env,
+    error::Error,
+    ffi::OsStr,
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+#[derive(Debug, Deserialize, Serialize)]
+struct Manifest {
+    manifest_sha256: String,
+    body: Body,
+}
+#[derive(Debug, Deserialize, Serialize)]
+struct Body {
+    schema_version: u32,
+    source_snapshot_collected_at: String,
+    strategy: String,
+    dry_run: bool,
+    batches: Vec<Batch>,
+    blocked: Vec<Blocked>,
+}
+#[derive(Debug, Deserialize, Serialize)]
+struct Batch {
+    index: usize,
+    repository: String,
+    base_sha: String,
+    candidates: Vec<Candidate>,
+}
+#[derive(Debug, Deserialize, Serialize)]
+struct Candidate {
+    repository: String,
+    pull_request: u64,
+    title: String,
+    url: String,
+    base_ref: String,
+    base_sha: String,
+    head_ref: String,
+    head_sha: String,
+    changed_paths: Vec<String>,
+    depends_on: Vec<Dependency>,
+    approved_reviewers: Vec<String>,
+    required_workflows: Vec<String>,
+}
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+struct Dependency {
+    repository: String,
+    pull_request: u64,
+}
+#[derive(Debug, Deserialize, Serialize)]
+struct Blocked {
+    repository: String,
+    pull_request: u64,
+    reasons: Vec<String>,
+}
+#[derive(Debug, Serialize)]
+struct Receipt {
+    schema_version: u32,
+    manifest_sha256: String,
+    repository: String,
+    batch_index: usize,
+    base_sha: String,
+    candidate_ref: String,
+    candidate_commit_sha: String,
+    candidate_tree_sha: String,
+    source_prs: Vec<SourcePr>,
+    local_only: bool,
+    pushed: bool,
+}
+#[derive(Debug, Serialize)]
+struct SourcePr {
+    repository: String,
+    number: u64,
+    head_sha: String,
+    merge_commit_sha: String,
+}
+
+fn err(s: impl Into<String>) -> Box<dyn Error> {
+    s.into().into()
+}
+fn command(repo: &Path) -> Command {
+    let mut c = Command::new("git");
+    c.arg("-C")
+        .arg(repo)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .arg("-c")
+        .arg("core.hooksPath=/dev/null");
+    c
+}
+fn git<I, S>(repo: &Path, args: I) -> Result<Output, Box<dyn Error>>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let out = command(repo).args(args).output()?;
+    if !out.status.success() {
+        return Err(err(format!(
+            "git failed ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(out)
+}
+fn txt<I, S>(repo: &Path, args: I) -> Result<String, Box<dyn Error>>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    Ok(String::from_utf8(git(repo, args)?.stdout)?
+        .trim()
+        .to_owned())
+}
+fn valid_sha(s: &str) -> bool {
+    (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+fn digest(m: &Manifest) -> Result<(), Box<dyn Error>> {
+    let actual = format!("{:x}", Sha256::digest(serde_json::to_vec(&m.body)?));
+    if actual != m.manifest_sha256 {
+        return Err(err("manifest digest mismatch"));
+    }
+    Ok(())
+}
+fn batch_for(m: &Manifest, index: usize) -> Result<&Batch, Box<dyn Error>> {
+    if m.body.schema_version != 1 || !m.body.dry_run {
+        return Err(err("unsupported or non-dry-run manifest"));
+    }
+    digest(m)?;
+    let b = m
+        .body
+        .batches
+        .iter()
+        .find(|b| b.index == index)
+        .ok_or_else(|| err("batch index not found"))?;
+    if b.candidates.is_empty() || b.candidates.len() > 15 || !valid_sha(&b.base_sha) {
+        return Err(err("invalid batch size or base SHA"));
+    }
+    let mut ids = BTreeSet::new();
+    let mut paths = BTreeSet::new();
+    for c in &b.candidates {
+        if c.repository != b.repository
+            || c.base_sha != b.base_sha
+            || !valid_sha(&c.head_sha)
+            || c.pull_request == 0
+            || !ids.insert(c.pull_request)
+        {
+            return Err(err(
+                "candidate repository/base/SHA/identity invariant failed",
+            ));
+        }
+        for p in &c.changed_paths {
+            if !paths.insert(p) {
+                return Err(err(format!("overlapping path: {p}")));
+            }
+        }
+    }
+    for (i, c) in b.candidates.iter().enumerate() {
+        for d in &c.depends_on {
+            if d.repository == b.repository {
+                if let Some(j) = b
+                    .candidates
+                    .iter()
+                    .position(|x| x.pull_request == d.pull_request)
+                {
+                    if j >= i {
+                        return Err(err("dependency order is invalid"));
+                    }
+                }
+            }
+        }
+    }
+    Ok(b)
+}
+fn validate_dependency_order(
+    m: &Manifest,
+    repository: &str,
+    through: usize,
+) -> Result<(), Box<dyn Error>> {
+    let mut positions = BTreeMap::<(String, u64), (usize, usize)>::new();
+    for batch in &m.body.batches {
+        for (position, c) in batch.candidates.iter().enumerate() {
+            if positions
+                .insert(
+                    (c.repository.clone(), c.pull_request),
+                    (batch.index, position),
+                )
+                .is_some()
+            {
+                return Err(err("manifest repeats a PR across batches"));
+            }
+        }
+    }
+    for batch in m
+        .body
+        .batches
+        .iter()
+        .filter(|b| b.repository == repository && b.index <= through)
+    {
+        for (position, c) in batch.candidates.iter().enumerate() {
+            for dep in &c.depends_on {
+                let dependency = positions
+                    .get(&(dep.repository.clone(), dep.pull_request))
+                    .ok_or_else(|| {
+                        err(format!(
+                            "dependency absent from manifest: {}#{}",
+                            dep.repository, dep.pull_request
+                        ))
+                    })?;
+                if *dependency >= (batch.index, position) {
+                    return Err(err(format!(
+                        "dependency is not ordered before {}#{}",
+                        c.repository, c.pull_request
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+fn normalize_origin(s: &str) -> Option<String> {
+    let trimmed = s.trim();
+    let mut value = trimmed
+        .strip_prefix("https://github.com/")
+        .or_else(|| trimmed.strip_prefix("git@github.com:"))
+        .or_else(|| trimmed.strip_prefix("ssh://git@github.com/"))?
+        .to_owned();
+    if let Some(rest) = value.strip_suffix(".git") {
+        value = rest.to_owned();
+    }
+    let value = value.trim_end_matches('/').to_ascii_lowercase();
+    if value.split('/').count() != 2
+        || value.split('/').any(|part| {
+            part.is_empty()
+                || !part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        })
+    {
+        return None;
+    }
+    Some(value)
+}
+
+fn ensure_checkout_root(repo: &Path) -> Result<(), Box<dyn Error>> {
+    let actual = txt(repo, ["rev-parse", "--show-toplevel"])?;
+    let bare = txt(repo, ["rev-parse", "--is-bare-repository"])?;
+    let expected = repo.canonicalize()?.to_string_lossy().into_owned();
+    if bare != "false" || Path::new(&actual).canonicalize()?.to_string_lossy() != expected {
+        return Err(err(
+            "repository path is not the checkout root or repository is bare",
+        ));
+    }
+    Ok(())
+}
+fn ensure_clean(repo: &Path) -> Result<(), Box<dyn Error>> {
+    if !txt(repo, ["status", "--porcelain", "--untracked-files=all"])?.is_empty() {
+        return Err(err("working tree is dirty"));
+    }
+    Ok(())
+}
+fn ensure_safe_git_config(repo: &Path) -> Result<(), Box<dyn Error>> {
+    let pattern="^(merge\\..*\\.driver|filter\\..*\\.(clean|smudge|process)|credential\\.helper|credential\\..*\\.helper|core\\.(sshCommand|askPass|fsmonitor|worktree))$";
+    let output = command(repo)
+        .args(["config", "--local", "--get-regexp", pattern])
+        .output()?;
+    match output.status.code() {
+        Some(1) => Ok(()),
+        Some(0) => Err(err(format!(
+            "repository config contains executable Git settings; refusing: {}",
+            String::from_utf8_lossy(&output.stdout).trim()
+        ))),
+        _ => Err(err(format!(
+            "unable to audit repository Git config: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))),
+    }
+}
+fn ensure_common_history(repo: &Path, base: &str, head: &str) -> Result<(), Box<dyn Error>> {
+    let merge_base = txt(repo, ["merge-base", base, head])?;
+    if !valid_sha(&merge_base) {
+        return Err(err(format!(
+            "no valid merge base for PR head {head} and base {base}"
+        )));
+    }
+    Ok(())
+}
+fn fetch_pr(repo: &Path, n: u64, digest: &str) -> Result<String, Box<dyn Error>> {
+    let reference = format!("refs/atto-integration/fetched/{digest}/pr-{n}");
+    let spec = format!("+refs/pull/{n}/head:{reference}");
+    git(
+        repo,
+        [
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "origin",
+            spec.as_str(),
+        ],
+    )?;
+    Ok(reference)
+}
+fn create_worktree(
+    repo: &Path,
+    base: &str,
+    digest: &str,
+    index: usize,
+) -> Result<PathBuf, Box<dyn Error>> {
+    let root = env::temp_dir().join("atto-integration");
+    fs::create_dir_all(&root)?;
+    let path = root.join(format!("{}-{}-{index}", &digest[..16], std::process::id()));
+    if path.exists() {
+        return Err(err(format!(
+            "temporary worktree already exists: {}",
+            path.display()
+        )));
+    }
+    git(
+        repo,
+        [
+            "worktree",
+            "add",
+            "--detach",
+            path.to_str().ok_or("invalid worktree path")?,
+            base,
+        ],
+    )?;
+    Ok(path)
+}
+fn abort_merge(worktree: &Path) {
+    let _ = command(worktree).args(["merge", "--abort"]).status();
+}
+fn safe_subject(title: &str) -> String {
+    let normalized = title
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect::<String>();
+    normalized.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+fn merge_one(
+    worktree: &Path,
+    candidate: &Candidate,
+    reference: &str,
+    digest: &str,
+) -> Result<String, Box<dyn Error>> {
+    let before = txt(worktree, ["rev-parse", "HEAD"])?;
+    let subject = safe_subject(&candidate.title);
+    let message=format!("Integrate {}#{}: {}\n\nAtto-Source-Repository: {}\nAtto-Source-PR: #{}\nAtto-Source-Head: {}\nAtto-Integration-Manifest: {}\n",candidate.repository,candidate.pull_request,subject,candidate.repository,candidate.pull_request,candidate.head_sha,digest);
+    let output = command(worktree)
+        .args(["merge", "--no-commit", "--no-ff", "--no-edit", reference])
+        .output()?;
+    if !output.status.success() {
+        let conflicts = command(worktree)
+            .args(["diff", "--name-only", "--diff-filter=U"])
+            .output()?;
+        let paths = String::from_utf8_lossy(&conflicts.stdout).trim().to_owned();
+        abort_merge(worktree);
+        return Err(err(format!(
+            "merge failed for {}#{}: {}; unmerged paths: {}",
+            candidate.repository,
+            candidate.pull_request,
+            String::from_utf8_lossy(&output.stderr).trim(),
+            if paths.is_empty() {
+                "(none reported)"
+            } else {
+                &paths
+            }
+        )));
+    }
+    // A successful --no-commit merge leaves HEAD unchanged. MERGE_HEAD distinguishes it from a no-op.
+    let merge_head = command(worktree)
+        .args(["rev-parse", "--quiet", "--verify", "MERGE_HEAD"])
+        .output()?;
+    match merge_head.status.code() {
+        Some(0) => {}
+        Some(1) => return Ok(before),
+        _ => {
+            abort_merge(worktree);
+            return Err(err(format!(
+                "unable to inspect Git merge state: {}",
+                String::from_utf8_lossy(&merge_head.stderr).trim()
+            )));
+        }
+    }
+    git(
+        worktree,
+        [
+            "-c",
+            "user.name=Atto Integration Train",
+            "-c",
+            "user.email=atto-integration@users.noreply.github.com",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "--no-edit",
+            "-m",
+            message.as_str(),
+        ],
+    )?;
+    txt(worktree, ["rev-parse", "HEAD"])
+}
+fn remove_worktree(repo: &Path, path: &Path) -> Result<(), Box<dyn Error>> {
+    git(
+        repo,
+        [
+            "worktree",
+            "remove",
+            "--force",
+            path.to_str().ok_or("invalid worktree path")?,
+        ],
+    )?;
+    Ok(())
+}
+fn materialize(repo: &Path, manifest: &Manifest, index: usize) -> Result<Receipt, Box<dyn Error>> {
+    let batch = batch_for(manifest, index)?;
+    validate_dependency_order(manifest, &batch.repository, index)?;
+    ensure_safe_git_config(repo)?;
+    ensure_checkout_root(repo)?;
+    ensure_clean(repo)?;
+    let origin = txt(repo, ["remote", "get-url", "origin"])?;
+    let expected_origin = batch.repository.to_ascii_lowercase();
+    if normalize_origin(&origin).as_deref() != Some(expected_origin.as_str()) {
+        return Err(err(format!(
+            "origin {} is not the expected GitHub repository {}",
+            origin, batch.repository
+        )));
+    }
+    let checkout = txt(repo, ["rev-parse", "HEAD"])?;
+    if checkout != batch.base_sha {
+        return Err(err("checkout HEAD differs from manifest base SHA"));
+    }
+    let batches = manifest
+        .body
+        .batches
+        .iter()
+        .filter(|b| b.repository == batch.repository && b.index <= index)
+        .collect::<Vec<_>>();
+    if batches.last().map(|b| b.index) != Some(index) {
+        return Err(err("selected batch missing from cumulative plan"));
+    }
+    let mut seen = BTreeSet::new();
+    let mut refs = Vec::new();
+    for earlier in &batches {
+        if earlier.base_sha != batch.base_sha {
+            return Err(err("repository batches do not share a common base"));
+        }
+        for candidate in &earlier.candidates {
+            if candidate.repository != batch.repository
+                || candidate.base_sha != batch.base_sha
+                || !seen.insert(candidate.pull_request)
+            {
+                return Err(err("invalid or duplicate candidate across batches"));
+            }
+            let reference = fetch_pr(repo, candidate.pull_request, &manifest.manifest_sha256)?;
+            let fetched = txt(
+                repo,
+                ["rev-parse", format!("{reference}^{{commit}}").as_str()],
+            )?;
+            if fetched != candidate.head_sha {
+                return Err(err(format!(
+                    "PR #{} fetched head differs from manifest",
+                    candidate.pull_request
+                )));
+            }
+            ensure_common_history(repo, &batch.base_sha, &fetched)?;
+            refs.push(reference);
+        }
+    }
+    let worktree = create_worktree(repo, &batch.base_sha, &manifest.manifest_sha256, index)?;
+    let result = (|| -> Result<(String, String, Vec<SourcePr>), Box<dyn Error>> {
+        let mut sources = Vec::new();
+        let mut cursor = 0usize;
+        for earlier in &batches {
+            for candidate in &earlier.candidates {
+                let merge_commit = merge_one(
+                    &worktree,
+                    candidate,
+                    &refs[cursor],
+                    &manifest.manifest_sha256,
+                )?;
+                sources.push(SourcePr {
+                    repository: candidate.repository.clone(),
+                    number: candidate.pull_request,
+                    head_sha: candidate.head_sha.clone(),
+                    merge_commit_sha: merge_commit,
+                });
+                cursor += 1;
+            }
+        }
+        Ok((
+            txt(&worktree, ["rev-parse", "HEAD"])?,
+            txt(&worktree, ["rev-parse", "HEAD^{tree}"])?,
+            sources,
+        ))
+    })();
+    let (commit, tree, sources) = match result {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = remove_worktree(repo, &worktree);
+            return Err(e);
+        }
+    };
+    let candidate_ref = format!(
+        "refs/atto-integration/candidates/{}/batch-{index}",
+        manifest.manifest_sha256
+    );
+    let zero = if batch.base_sha.len() == 64 {
+        "0000000000000000000000000000000000000000000000000000000000000000"
+    } else {
+        "0000000000000000000000000000000000000000"
+    };
+    let update = match command(repo)
+        .args(["update-ref", candidate_ref.as_str(), commit.as_str(), zero])
+        .output()
+    {
+        Ok(output) => output,
+        Err(error) => {
+            let _ = remove_worktree(repo, &worktree);
+            return Err(Box::new(error));
+        }
+    };
+    if !update.status.success() {
+        let _ = remove_worktree(repo, &worktree);
+        return Err(err(format!(
+            "candidate ref creation failed (expected absent): {}",
+            String::from_utf8_lossy(&update.stderr).trim()
+        )));
+    }
+    remove_worktree(repo, &worktree)?;
+    Ok(Receipt {
+        schema_version: 1,
+        manifest_sha256: manifest.manifest_sha256.clone(),
+        repository: batch.repository.clone(),
+        batch_index: index,
+        base_sha: batch.base_sha.clone(),
+        candidate_ref,
+        candidate_commit_sha: commit,
+        candidate_tree_sha: tree,
+        source_prs: sources,
+        local_only: true,
+        pushed: false,
+    })
+}
+fn main() -> Result<(), Box<dyn Error>> {
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    if args.len() != 3 {
+        return Err(err(
+            "usage: atto-staging-materialize <repo-dir> <manifest.json> <batch-index>",
+        ));
+    }
+    let repo = Path::new(&args[0]).canonicalize()?;
+    let manifest: Manifest = serde_json::from_slice(&fs::read(&args[1])?)?;
+    let index = args[2].parse::<usize>()?;
+    let receipt = materialize(&repo, &manifest, index)?;
+    println!("{}", serde_json::to_string_pretty(&receipt)?);
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+    fn git_test(path: &Path, args: &[&str]) -> String {
+        let o = Command::new("git")
+            .arg("-C")
+            .arg(path)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8(o.stdout).unwrap().trim().to_owned()
+    }
+    fn init_repo() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        Command::new("git")
+            .args(["init", "-q"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        git_test(&path, &["config", "user.name", "Test"]);
+        git_test(&path, &["config", "user.email", "test@example.invalid"]);
+        fs::write(path.join("base.txt"), "base\n").unwrap();
+        git_test(&path, &["add", "."]);
+        git_test(&path, &["commit", "-qm", "base"]);
+        (dir, path)
+    }
+    fn candidate(sha: String) -> Candidate {
+        Candidate {
+            repository: "atto-lang/test".into(),
+            pull_request: 1,
+            title: "test PR".into(),
+            url: "https://github.com/atto-lang/test/pull/1".into(),
+            base_ref: "main".into(),
+            base_sha: "a".repeat(40),
+            head_ref: "feature".into(),
+            head_sha: sha,
+            changed_paths: vec!["feature.txt".into()],
+            depends_on: vec![],
+            approved_reviewers: vec![],
+            required_workflows: vec![],
+        }
+    }
+    #[test]
+    fn successful_no_commit_merge_creates_merge_commit_and_provenance() {
+        let (_dir, repo) = init_repo();
+        let base = git_test(&repo, &["rev-parse", "HEAD"]);
+        git_test(&repo, &["checkout", "-qb", "feature"]);
+        fs::write(repo.join("feature.txt"), "feature\n").unwrap();
+        git_test(&repo, &["add", "."]);
+        git_test(&repo, &["commit", "-qm", "feature"]);
+        let head = git_test(&repo, &["rev-parse", "HEAD"]);
+        git_test(&repo, &["checkout", "-q", "-"]);
+        let work = repo.join("worktree");
+        git_test(
+            &repo,
+            &["worktree", "add", "--detach", work.to_str().unwrap(), &base],
+        );
+        let c = candidate(head);
+        let merge = merge_one(&work, &c, "feature", "digest-abc").unwrap();
+        assert_ne!(merge, base);
+        assert_eq!(
+            fs::read_to_string(work.join("feature.txt")).unwrap(),
+            "feature\n"
+        );
+        let body = git_test(&work, &["show", "-s", "--format=%B", "HEAD"]);
+        assert!(body.contains("Atto-Source-PR: #1"));
+        assert!(body.contains("Atto-Integration-Manifest: digest-abc"));
+        git_test(
+            &repo,
+            &["worktree", "remove", "--force", work.to_str().unwrap()],
+        );
+    }
+    #[test]
+    fn already_integrated_change_is_noop() {
+        let (_dir, repo) = init_repo();
+        let base = git_test(&repo, &["rev-parse", "HEAD"]);
+        let work = repo.join("worktree");
+        git_test(
+            &repo,
+            &["worktree", "add", "--detach", work.to_str().unwrap(), &base],
+        );
+        let c = candidate(base.clone());
+        assert_eq!(merge_one(&work, &c, &base, "digest").unwrap(), base);
+        git_test(
+            &repo,
+            &["worktree", "remove", "--force", work.to_str().unwrap()],
+        );
+    }
+    #[test]
+    fn conflict_aborts_and_leaves_worktree_clean() {
+        let (_dir, repo) = init_repo();
+        git_test(&repo, &["checkout", "-qb", "feature"]);
+        fs::write(repo.join("base.txt"), "feature edit\n").unwrap();
+        git_test(&repo, &["add", "."]);
+        git_test(&repo, &["commit", "-qm", "feature"]);
+        let head = git_test(&repo, &["rev-parse", "HEAD"]);
+        git_test(&repo, &["checkout", "-q", "-"]);
+        fs::write(repo.join("base.txt"), "main edit\n").unwrap();
+        git_test(&repo, &["add", "."]);
+        git_test(&repo, &["commit", "-qm", "main"]);
+        let main = git_test(&repo, &["rev-parse", "HEAD"]);
+        let work = repo.join("worktree");
+        git_test(
+            &repo,
+            &["worktree", "add", "--detach", work.to_str().unwrap(), &main],
+        );
+        let mut c = candidate(head);
+        c.changed_paths = vec!["base.txt".into()];
+        assert!(merge_one(&work, &c, "feature", "digest").is_err());
+        assert_eq!(git_test(&work, &["rev-parse", "HEAD"]), main);
+        assert!(git_test(&work, &["status", "--porcelain"]).is_empty());
+        git_test(
+            &repo,
+            &["worktree", "remove", "--force", work.to_str().unwrap()],
+        );
+    }
+    #[test]
+    fn rejects_executable_local_git_settings() {
+        let (_dir, repo) = init_repo();
+        for (key, value) in [
+            ("merge.custom.driver", "/bin/false %O %A %B"),
+            ("filter.custom.smudge", "/bin/false"),
+            ("credential.helper", "/bin/false"),
+            ("credential.https://github.com.helper", "/bin/false"),
+            ("core.fsmonitor", "/bin/false"),
+            ("core.sshCommand", "/bin/false"),
+            ("core.worktree", "/tmp/elsewhere"),
+        ] {
+            git_test(&repo, &["config", "--local", key, value]);
+            assert!(
+                ensure_safe_git_config(&repo).is_err(),
+                "accepted unsafe setting {key}"
+            );
+            git_test(&repo, &["config", "--local", "--unset-all", key]);
+        }
+        assert!(ensure_safe_git_config(&repo).is_ok());
+    }
+    #[test]
+    fn sanitizes_multiline_commit_subjects() {
+        assert_eq!(
+            safe_subject("PR title\nAtto-Source-PR: #999\tcontinued"),
+            "PR title Atto-Source-PR: #999 continued"
+        );
+    }
+    #[test]
+    fn requires_repository_checkout_root() {
+        let (_dir, repo) = init_repo();
+        assert!(ensure_checkout_root(&repo).is_ok());
+        let nested = repo.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        assert!(ensure_checkout_root(&nested).is_err());
+    }
+    #[test]
+    fn manifest_digest_rejects_mutation() {
+        let body = Body {
+            schema_version: 1,
+            source_snapshot_collected_at: "test".into(),
+            strategy: "dry-run".into(),
+            dry_run: true,
+            batches: vec![],
+            blocked: vec![],
+        };
+        let manifest = Manifest {
+            manifest_sha256: format!("{:x}", Sha256::digest(serde_json::to_vec(&body).unwrap())),
+            body,
+        };
+        assert!(digest(&manifest).is_ok());
+        let tampered = Manifest {
+            manifest_sha256: manifest.manifest_sha256.clone(),
+            body: Body {
+                schema_version: 1,
+                source_snapshot_collected_at: "changed".into(),
+                strategy: "dry-run".into(),
+                dry_run: true,
+                batches: vec![],
+                blocked: vec![],
+            },
+        };
+        assert!(digest(&tampered).is_err());
+    }
+    #[test]
+    fn rejects_bare_repository_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bare.git");
+        std::fs::create_dir_all(&path).unwrap();
+        let o = Command::new("git")
+            .args(["init", "--bare", "-q"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(o.success());
+        assert!(ensure_checkout_root(&path).is_err());
+    }
+    #[test]
+    fn validates_full_shas_and_github_origins() {
+        assert!(valid_sha(&"a".repeat(40)));
+        assert!(valid_sha(&"b".repeat(64)));
+        assert!(!valid_sha("abc"));
+        assert_eq!(
+            normalize_origin("https://github.com/atto-lang/test.git").as_deref(),
+            Some("atto-lang/test")
+        );
+        assert_eq!(
+            normalize_origin("git@github.com:atto-lang/test.git").as_deref(),
+            Some("atto-lang/test")
+        );
+        assert!(normalize_origin("https://evil.example/atto-lang/test.git").is_none());
+        assert!(normalize_origin("atto-lang/test").is_none());
+    }
+}

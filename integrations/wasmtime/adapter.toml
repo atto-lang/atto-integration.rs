@@ -1,0 +1,4 @@
+repository = "atto-lang/atto-source.wasmtime"
+backend = "wasmtime"
+qualification_profile = "wasm-runtime"
+required = false

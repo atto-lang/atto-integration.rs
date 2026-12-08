@@ -1,0 +1,4 @@
+repository = "atto-lang/atto-source.wasm"
+backend = "wasm"
+qualification_profile = "wasm-backend"
+required = true
