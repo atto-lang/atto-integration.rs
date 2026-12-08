@@ -131,14 +131,17 @@ fn material_steps_ok(job: &JobEvidence, required: &[String]) -> bool {
     }
     let mut numbers = BTreeSet::new();
     if !job.steps.iter().all(|s| {
-        s.number > 0 && numbers.insert(s.number) && !s.name.trim().is_empty()
+        s.number > 0
+            && numbers.insert(s.number)
+            && !s.name.trim().is_empty()
             && s.status == "completed"
+            && matches!(s.conclusion.as_deref(), Some("success" | "skipped"))
     }) {
         return false;
     }
-    let executed = job.steps.iter().filter(|s| {
-        matches!(s.conclusion.as_deref(), Some("success" | "failure" | "cancelled"))
-    }).count();
+    let executed = job.steps.iter()
+        .filter(|s| s.conclusion.as_deref() == Some("success"))
+        .count();
     if executed != job.executed_steps as usize {
         return false;
     }
@@ -961,6 +964,14 @@ mod tests {
         let mut e = evidence();
         e.workflow_runs[0].jobs[0].steps[1].number = 1;
         assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        let mut e = evidence();
+        e.workflow_runs[0].jobs[0].steps[1].conclusion = Some("failure".into());
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        let mut e = evidence();
+        e.workflow_runs[0].jobs[0].steps[1].conclusion = Some("skipped".into());
+        e.workflow_runs[0].jobs[0].executed_steps = 2;
+        e.workflow_runs[0].executed_steps = 2;
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Qualified);
     }
 
     #[test]
