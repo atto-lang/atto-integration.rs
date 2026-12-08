@@ -5,6 +5,7 @@ use std::{collections::{BTreeMap, BTreeSet}, path::Path, time::Duration};
 const SCHEMA: &str = include_str!("sql/schema.sql");
 const SEAL: &str = include_str!("sql/seal.sql");
 const REAP: &str = include_str!("sql/reap.sql");
+const RESTORE: &str = include_str!("sql/restore.sql");
 const ACQUIRE: &str = include_str!("sql/acquire.sql");
 const RENEW: &str = include_str!("sql/renew.sql");
 const SETTLE: &str = include_str!("sql/settle.sql");
@@ -19,7 +20,7 @@ pub struct Candidate {
     pub parents: Vec<i64>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Lease { pub train: i64, pub owner: String, pub fence: i64, pub generation: i64, pub manifest: Vec<u8> }
+pub struct Lease { pub train: i64, pub owner: String, pub fence: i64, pub generation: i64, pub manifest: Vec<u8>, pub nonce: Vec<u8> }
 #[derive(Debug, Clone, Copy)]
 pub enum FixtureVerdict { Pass, TestFail, Infrastructure }
 impl FixtureVerdict { fn as_str(self) -> &'static str { match self { Self::Pass=>"pass", Self::TestFail=>"test_fail", Self::Infrastructure=>"infra" } } }
@@ -37,7 +38,7 @@ impl Scheduler {
         for t in batch { tx.execute("INSERT INTO train(id,repo,manifest,state,attempts,ready,fence) VALUES(?1,?2,?3,'queued',0,0,0)", params![t.id,t.repository,&t.manifest[..]])?; }
         for t in batch { for parent in &t.parents { tx.execute("INSERT INTO dep VALUES(?1,?2)", params![t.id,parent])?; } }
         tx.execute_batch(SEAL)?;
-        tx.pragma_update(None, "user_version", 1)?;
+        tx.pragma_update(None, "user_version", 2)?;
         tx.commit()?;
         Ok(Self { db })
     }
@@ -45,8 +46,19 @@ impl Scheduler {
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         configure(&db)?;
         let version: i64 = db.pragma_query_value(None,"user_version",|r|r.get(0))?;
-        if version != 1 { return Err(rusqlite::Error::InvalidQuery); }
+        if version != 2 { return Err(rusqlite::Error::InvalidQuery); }
         Ok(Self { db })
+    }
+    /// Explicit recovery of a quarantined restored copy. Not automatic clone detection.
+    /// The operator must prevent other clients from opening the copy before this succeeds.
+    /// Historical local completion is not fresh qualification or remote publication.
+    pub fn open_restored(path: impl AsRef<Path>) -> Result<Self> {
+        let mut scheduler = Self::open(path)?;
+        let tx = scheduler.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(RESTORE, [])?;
+        tx.execute(REAP, [])?;
+        tx.commit()?;
+        Ok(scheduler)
     }
     pub fn tick(&self, now: i64) -> Result<bool> {
         if !(0..=CLOCK_MAX).contains(&now) { return Err(rusqlite::Error::InvalidQuery); }
@@ -59,17 +71,17 @@ impl Scheduler {
         if owner.is_empty() || !(1..=1000).contains(&ttl) { return Err(rusqlite::Error::InvalidQuery); }
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(REAP, [])?;
-        let lease = tx.query_row(ACQUIRE, params![train,owner,ttl], |r| Ok(Lease { train, owner: owner.into(), fence:r.get(0)?, generation:r.get(1)?, manifest:r.get(2)? })).optional()?;
+        let lease = tx.query_row(ACQUIRE, params![train,owner,ttl], |r| Ok(Lease { train, owner: owner.into(), fence:r.get(0)?, generation:r.get(1)?, manifest:r.get(2)?, nonce:r.get(3)? })).optional()?;
         tx.commit()?;
         Ok(lease)
     }
     pub fn renew(&self, lease: &Lease, ttl: i64) -> Result<bool> {
         if !(1..=1000).contains(&ttl) { return Err(rusqlite::Error::InvalidQuery); }
-        Ok(self.db.execute(RENEW,params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,ttl])? == 1)
+        Ok(self.db.execute(RENEW,params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce,ttl])? == 1)
     }
     /// Fixture verdicts only; not an authorization interface. SQL trigger settles atomically.
     pub fn settle_fixture(&self, lease: &Lease, kind: FixtureVerdict) -> Result<()> {
-        self.db.execute(SETTLE,params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,kind.as_str()])?;
+        self.db.execute(SETTLE,params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce,kind.as_str()])?;
         Ok(())
     }
 }
@@ -101,6 +113,20 @@ fn validate(batch:&[Candidate])->Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn independent_databases_reject_foreign_leases() {
+        let batch = [Candidate { id: 1, repository: 1, manifest: [1;32], parents: vec![] }];
+        let mut a = Scheduler::create(":memory:", &batch).unwrap();
+        let mut b = Scheduler::create(":memory:", &batch).unwrap();
+        let x = a.acquire(1, "worker", 2).unwrap().unwrap();
+        let y = b.acquire(1, "worker", 2).unwrap().unwrap();
+        assert_eq!(x.fence, y.fence);
+        assert_ne!(x.nonce, y.nonce);
+        assert!(!b.renew(&x, 3).unwrap());
+        assert!(b.settle_fixture(&x, FixtureVerdict::Pass).is_err());
+        assert!(b.renew(&y, 3).unwrap());
+        b.settle_fixture(&y, FixtureVerdict::Pass).unwrap();
+    }
     #[test] fn stale_and_replay_rejected() {
         let mut s=Scheduler::create(":memory:",&[Candidate{id:1,repository:1,manifest:[1;32],parents:vec![]}]).unwrap();
         let old=s.acquire(1,"worker",2).unwrap().unwrap();

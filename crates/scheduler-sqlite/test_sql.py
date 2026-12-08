@@ -43,10 +43,13 @@ def verify():
                 q[1]='exhausted' if q[2]==3 else 'queued';q[3]=now+2**(q[2]-1);q[5:]=[None,None,None]
             ok=r[1]=='queued' and r[2]<3 and r[3]<=now and (i!=3 or m[1][1]=='done') and not any(q[0]!=i and repos[q[0]]==repos[i] and q[1]=='running' for q in m.values())
             expected=None
-            if ok:r[1]='running';r[2]+=1;r[4]+=1;r[5:]=['w',now+2,gen[repos[i]]];expected=(r[4],r[7],bytes([i])*32);tokens[i]=expected
-            assert acquire(db,i)==expected,(history,action)
+            if ok:r[1]='running';r[2]+=1;r[4]+=1;r[5:]=['w',now+2,gen[repos[i]]];expected=(r[4],r[7],bytes([i])*32);
+            actual=acquire(db,i)
+            assert (actual[:3] if actual is not None else None)==expected,(history,action)
+            if actual is not None:
+              assert len(actual[3])==32 and any(actual[3]);tokens[i]=actual
           else:
-            i=int(action[-1]);r=m[i];tok=tokens.get(i);active=r[1]=='running' and tok==(r[4],r[7],bytes([i])*32);ok=active and r[6]>now and r[7]==gen[repos[i]];stale+=int(active and not ok)
+            i=int(action[-1]);r=m[i];tok=tokens.get(i);active=r[1]=='running' and tok is not None and tok[:3]==(r[4],r[7],bytes([i])*32);ok=active and r[6]>now and r[7]==gen[repos[i]];stale+=int(active and not ok)
             if action.startswith('renew'):
               extended=ok and now+3>r[6];assert renew(db,i,tok)==extended
               if extended:r[6]=now+3
@@ -72,7 +75,7 @@ def controls():
       p=mp.Process(target=crash,args=(path,));p.start();p.join();assert p.exitcode==-signal.SIGKILL;assert state(db)[0][1]=='queued'
       q=mp.Queue();ps=[mp.Process(target=race,args=(path,i%2+1,q)) for i in range(8)];[p.start() for p in ps];[p.join() for p in ps];assert all(p.exitcode==0 for p in ps);assert sum(q.get(timeout=2) for _ in ps)==1
       db.close()
-    db=connect(':memory:');setup(db);tok=acquire(db,1);assert not settle(db,1,(tok[0],tok[1],bytes([99])*32),'pass');assert not settle(db,1,tok,'pass','wrong');assert renew(db,1,tok);assert settle(db,1,tok,'pass');assert not settle(db,1,tok,'pass');assert acquire(db,3)
+    db=connect(':memory:');setup(db);tok=acquire(db,1);assert not settle(db,1,(tok[0],tok[1],bytes([99])*32,tok[3]),'pass');assert not settle(db,1,tok,'pass','wrong');assert renew(db,1,tok);assert settle(db,1,tok,'pass');assert not settle(db,1,tok,'pass');assert acquire(db,3)
     for sql in ('DELETE FROM receipt','UPDATE receipt SET kind=\'infra\'','INSERT OR REPLACE INTO receipt SELECT * FROM receipt','INSERT INTO dep VALUES(2,1)','DELETE FROM train WHERE id=2','UPDATE repo SET generation=0','UPDATE clock SET now=-1','DELETE FROM clock','INSERT OR REPLACE INTO clock VALUES(1,0)'):
       try:db.execute(sql);raise AssertionError(sql)
       except sqlite3.IntegrityError:pass
