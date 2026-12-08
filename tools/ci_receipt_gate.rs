@@ -11,7 +11,7 @@ struct Job<'a> {
     id: u64,
     key: &'a str, // globally unambiguous workflow/job/matrix identifier
     checkout: &'a str,
-    material_steps_passed: u32,
+    material_steps_executed: u32,
     outcome: Outcome,
 }
 
@@ -70,9 +70,9 @@ fn qualify(c: &Candidate<'_>, r: &Receipt<'_>) -> Decision {
         if job.checkout != r.checkout { return Decision::Stale; }
     }
     // A failing executed job cannot be hidden by an absent required job.
-    if r.jobs.iter().any(|j| j.outcome == Outcome::Failed) { return Decision::Failed; }
+    if r.jobs.iter().any(|j| j.outcome == Outcome::Failed && j.material_steps_executed > 0) { return Decision::Failed; }
     if !required.is_subset(&keys) || r.jobs.iter().any(|j|
-        j.outcome != Outcome::Passed || j.material_steps_passed == 0) {
+        j.outcome != Outcome::Passed || j.material_steps_executed == 0) {
         return Decision::NotExecuted;
     }
     if !r.independent_review { return Decision::ReviewRequired; }
@@ -89,8 +89,8 @@ mod tests {
     const REQUIRED: &[&str] = &["compiler/native", "formal/proof"];
     fn candidate() -> Candidate<'static> { Candidate { head: HEAD, tree: TREE, base: BASE, required: REQUIRED } }
     fn jobs(checkout: &'static str) -> [Job<'static>; 2] {
-        [Job { id:1,key:REQUIRED[0],checkout,material_steps_passed:2,outcome:Outcome::Passed },
-         Job { id:2,key:REQUIRED[1],checkout,material_steps_passed:1,outcome:Outcome::Passed }]
+        [Job { id:1,key:REQUIRED[0],checkout,material_steps_executed:2,outcome:Outcome::Passed },
+         Job { id:2,key:REQUIRED[1],checkout,material_steps_executed:1,outcome:Outcome::Passed }]
     }
     fn receipt<'a>(jobs: &'a [Job<'a>]) -> Receipt<'a> {
         Receipt { claimed_head:HEAD, checkout:HEAD, tree:TREE, base:BASE,
@@ -115,14 +115,17 @@ mod tests {
         assert_eq!(qualify(&c, &receipt(&[])), Decision::NotExecuted);
         let mut j = jobs(HEAD);
         assert_eq!(qualify(&c, &receipt(&j[..1])), Decision::NotExecuted);
-        j[0].material_steps_passed = 0;
+        j[0].material_steps_executed = 0;
         assert_eq!(qualify(&c, &receipt(&j)), Decision::NotExecuted);
-        j[0].material_steps_passed = 1;
+        j[0].material_steps_executed = 1;
         for state in [Outcome::Skipped, Outcome::Cancelled, Outcome::Pending] {
             j[0].outcome = state;
             assert_eq!(qualify(&c, &receipt(&j)), Decision::NotExecuted);
         }
         j[0].outcome = Outcome::Failed;
+        j[0].material_steps_executed = 0;
+        assert_eq!(qualify(&c, &receipt(&j)), Decision::NotExecuted);
+        j[0].material_steps_executed = 1;
         assert_eq!(qualify(&c, &receipt(&j[..1])), Decision::Failed);
     }
     #[test]
@@ -147,7 +150,7 @@ mod tests {
         let mut accepted = 0;
         for mask in 0u16..1024 {
             let mut j = jobs(HEAD);
-            if mask & 1 != 0 { j[0].material_steps_passed = 0; }
+            if mask & 1 != 0 { j[0].material_steps_executed = 0; }
             if mask & 2 != 0 { j[1].outcome = Outcome::Failed; }
             if mask & 4 != 0 { j[0].checkout = MIRROR; }
             if mask & 8 != 0 { j[1].id = j[0].id; }
@@ -160,7 +163,7 @@ mod tests {
             if mask & 512 != 0 { r.checkout = ""; }
             let admitted = qualify(&candidate(), &r) == Decision::QualifiedModel;
             assert_eq!(admitted, mask == 0, "mutation mask={mask}");
-            accepted += usize::from(admitted);
+            if admitted { accepted += 1; }
         }
         assert_eq!(accepted, 1);
         eprintln!("RECEIPT_GATE_MODEL cases=1024 accepted=1 rejected=1023");
