@@ -250,6 +250,16 @@ fn validate(
     if !unique_receipts(&evidence.workflow_runs, |x| x.id, |x| x.created_at.as_str()) {
         reasons.push("INVALID_OR_DUPLICATE_WORKFLOW_ID_OR_TIMESTAMP".into());
     }
+    // Each job identity must occur only once in the evidence inventory.
+    let mut all_job_ids = BTreeSet::new();
+    if !evidence
+        .workflow_runs
+        .iter()
+        .flat_map(|run| run.jobs.iter())
+        .all(|job| job.id > 0 && all_job_ids.insert(job.id))
+    {
+        reasons.push("INVALID_OR_REUSED_GLOBAL_JOB_ID".into());
+    }
     if !unique_receipts(&evidence.negative_controls, |x| x.id, |x| x.created_at.as_str()) {
         reasons.push("INVALID_OR_DUPLICATE_CONTROL_ID_OR_TIMESTAMP".into());
     }
@@ -470,7 +480,7 @@ mod tests {
             conclusion: conclusion.map(str::to_owned),
             executed_steps: 4,
             jobs: vec![JobEvidence {
-                id: 9,
+                id: id * 10 + 9,
                 name: "tests".into(),
                 status: "completed".into(),
                 conclusion: Some("success".into()),
@@ -665,7 +675,7 @@ mod tests {
     fn duplicate_jobs_and_policy_block() {
         let mut e = evidence();
         e.workflow_runs[0].jobs.push(JobEvidence {
-            id: 9, name: "other".into(), status: "completed".into(),
+            id: 19, name: "other".into(), status: "completed".into(),
             conclusion: Some("success".into()), executed_steps: 1,
         });
         assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
@@ -695,6 +705,30 @@ mod tests {
         ] {
             assert!(!canonical_timestamp(t));
         }
+    }
+
+    #[test]
+    fn globally_reused_job_id_blocks_even_under_different_workflow_name() {
+        let mut e = evidence();
+        let mut extra = workflow(2, &"c".repeat(40), "completed", Some("success"));
+        extra.name = "unrelated-workflow".into();
+        extra.jobs[0].id = e.workflow_runs[0].jobs[0].id;
+        e.workflow_runs.push(extra);
+        let report = validate(&candidate(), &e, &policy());
+        assert_eq!(report.status, QualificationStatus::Blocked);
+        assert!(report.reasons.iter().any(|r| r == "INVALID_OR_REUSED_GLOBAL_JOB_ID"));
+    }
+
+    #[test]
+    fn unique_jobs_across_workflows_remain_admissible() {
+        let mut e = evidence();
+        let mut extra = workflow(2, &"c".repeat(40), "completed", Some("success"));
+        extra.name = "unrelated-workflow".into();
+        e.workflow_runs.push(extra);
+        assert_eq!(
+            validate(&candidate(), &e, &policy()).status,
+            QualificationStatus::Qualified
+        );
     }
 
     #[test]
