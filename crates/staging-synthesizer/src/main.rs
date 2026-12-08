@@ -1,4 +1,5 @@
 //! Deterministic, fail-closed staging manifest planner. It never writes Git refs.
+use atto_integration_core::{changed_paths_overlap, valid_path_inventory};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -136,6 +137,9 @@ fn qualification_reasons(pr: &PullSnapshot, policy: &Policy) -> Vec<String> {
     }
     if !sha_valid(&pr.head_sha) {
         reasons.push("INVALID_HEAD_SHA".into());
+    }
+    if !valid_path_inventory(&pr.changed_paths) {
+        reasons.push("INVALID_OR_EMPTY_PATH_INVENTORY".into());
     }
     let required = policy
         .required_workflows
@@ -327,7 +331,7 @@ fn plan(snapshot: Snapshot, policy: Policy) -> Result<Manifest, Box<dyn Error>> 
                 && batch
                     .candidates
                     .iter()
-                    .any(|c| c.changed_paths.iter().any(|p| paths.contains(p)));
+                    .any(|c| changed_paths_overlap(&paths, &c.changed_paths));
             let dependency_pair = batch.candidates.iter().any(|c| {
                 candidate.depends_on.contains(&DependencyIdentity {
                     repository: c.repository.clone(),
@@ -575,6 +579,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(m.body.batches.len(), 2);
+    }
+    #[test]
+    fn directory_file_overlap_splits_manifest_batches() {
+        for (a,b) in [("src","src/lib.rs"),("src/lib.rs","src")] {
+            let m = plan(snapshot(vec![candidate(1,&"b".repeat(40),vec![a]),
+                candidate(2,&"c".repeat(40),vec![b])]),policy()).unwrap();
+            assert_eq!(m.body.batches.len(),2);
+        }
+        let m = plan(snapshot(vec![candidate(1,&"b".repeat(40),vec!["a/../b"])]),policy()).unwrap();
+        assert!(m.body.batches.is_empty());
+        assert_eq!(m.body.blocked.len(),1);
     }
     #[test]
     fn differing_bases_split() {

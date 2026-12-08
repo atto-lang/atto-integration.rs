@@ -7,6 +7,7 @@ license.workspace = true
 name = "atto-staging-plan"
 path = "src/main.rs"
 [dependencies]
+atto-integration-core = { path = "../atto-integration-core" }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"

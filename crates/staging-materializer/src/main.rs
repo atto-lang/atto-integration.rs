@@ -1,4 +1,5 @@
 //! Local Git materializer. Creates local refs only; never pushes or changes remote refs.
+use atto_integration_core::{changed_paths_overlap, valid_path_inventory};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -157,11 +158,15 @@ fn batch_for(m: &Manifest, index: usize) -> Result<&Batch, Box<dyn Error>> {
                 "candidate repository/base/SHA/identity invariant failed",
             ));
         }
-        for p in &c.changed_paths {
-            if !paths.insert(p) {
-                return Err(err(format!("overlapping path: {p}")));
-            }
+        if !valid_path_inventory(&c.changed_paths) {
+            return Err(err("invalid or empty changed-path inventory"));
         }
+        // Compare against prior candidates only. A single PR can replace
+        // a file with a directory and thus legitimately contain both paths.
+        if changed_paths_overlap(&paths, &c.changed_paths) {
+            return Err(err("overlapping candidate paths (equal or ancestor)"));
+        }
+        paths.extend(c.changed_paths.iter().cloned());
     }
     for (i, c) in b.candidates.iter().enumerate() {
         for d in &c.depends_on {
