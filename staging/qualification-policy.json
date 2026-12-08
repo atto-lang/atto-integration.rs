@@ -1,5 +1,7 @@
 {
   "required_workflows": {},
+  "required_jobs": {},
   "required_negative_controls": {},
-  "required_formal_checks": {}
+  "required_formal_checks": {},
+  "required_material_steps": {}
 }
