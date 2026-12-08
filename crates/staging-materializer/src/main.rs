@@ -408,9 +408,17 @@ struct ReviewedFile {
     path: String,
     mode: String,
     base: String,
+    #[serde(deserialize_with = "explicit_optional_oid")]
     ours: Option<String>,
+    #[serde(deserialize_with = "explicit_optional_oid")]
     theirs: Option<String>,
+    #[serde(deserialize_with = "explicit_optional_oid")]
     resolved: Option<String>,
+}
+
+// An omitted field is malformed, not an intentional deletion.
+fn explicit_optional_oid<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(d)
 }
 
 type StageMap = BTreeMap<String, BTreeMap<u8, (String,String)>>;
@@ -914,6 +922,17 @@ mod tests {
         assert_eq!(fs::read_to_string(work.join("feature.txt")).unwrap(),"independent\n");
         assert!(git_test(&work,&["show","-s","--format=%B","HEAD"]).contains("Atto-Resolution-Adapter: reviewed-content-v2"));
         git_test(&repo,&["worktree","remove","--force",work.to_str().unwrap()]);
+    }
+    #[test]
+    fn omission_is_not_an_explicit_delete_decision() {
+        let mut v = serde_json::json!({"path":"a","mode":"100644","base":"a".repeat(40),
+            "ours":"b".repeat(40),"theirs":null,"resolved":null});
+        assert!(serde_json::from_value::<ReviewedFile>(v.clone()).is_ok());
+        for key in ["ours","theirs","resolved"] {
+            let saved = v.as_object_mut().unwrap().remove(key).unwrap();
+            assert!(serde_json::from_value::<ReviewedFile>(v.clone()).is_err());
+            v.as_object_mut().unwrap().insert(key.into(),saved);
+        }
     }
     #[test]
     fn explicit_modify_delete_preserves_independent_addition() {
