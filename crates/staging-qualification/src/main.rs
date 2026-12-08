@@ -112,8 +112,50 @@ struct QualificationReport {
     remote_promotion_allowed: bool,
 }
 fn valid_sha(s: &str) -> bool {
-    (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+    (s.len() == 40 || s.len() == 64)
+        && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && s.bytes().any(|b| b != b'0')
 }
+// Canonical UTC whole-second timestamps sort chronologically.
+fn canonical_timestamp(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T'
+        || b[13] != b':' || b[16] != b':' || b[19] != b'Z'
+    {
+        return false;
+    }
+    let parse = |i: usize, j: usize| -> Option<u32> {
+        let part = &b[i..j];
+        if !part.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        Some(part.iter().fold(0, |n, &v| n * 10 + u32::from(v - b'0')))
+    };
+    let (Some(y), Some(m), Some(d), Some(h), Some(min), Some(sec)) =
+        (parse(0, 4), parse(5, 7), parse(8, 10), parse(11, 13), parse(14, 16), parse(17, 19))
+    else {
+        return false;
+    };
+    let max = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
+        2 => 28,
+        _ => return false,
+    };
+    y > 0 && d >= 1 && d <= max && h < 24 && min < 60 && sec < 60
+}
+
+fn unique_nonempty_names(names: &[String]) -> bool {
+    let mut seen = BTreeSet::new();
+    names.iter().all(|n| !n.is_empty() && n.trim() == n && seen.insert(n))
+}
+
+fn unique_receipts<T>(items: &[T], id: impl Fn(&T) -> u64, time: impl Fn(&T) -> &str) -> bool {
+    let mut seen = BTreeSet::new();
+    items.iter().all(|x| id(x) > 0 && seen.insert(id(x)) && canonical_timestamp(time(x)))
+}
+
 fn valid_repo(s: &str) -> bool {
     s.split('/').count() == 2
         && s.split('/').all(|p| {
@@ -146,12 +188,7 @@ fn validate(
     if candidate.schema_version != 1 {
         reasons.push("UNSUPPORTED_CANDIDATE_RECEIPT_SCHEMA".into());
     }
-    if candidate.manifest_sha256.len() != 64
-        || !candidate
-            .manifest_sha256
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit())
-    {
+    if candidate.manifest_sha256.len() != 64 || !valid_sha(&candidate.manifest_sha256) {
         reasons.push("INVALID_MANIFEST_SHA256".into());
     }
     if !valid_repo(&candidate.repository) {
@@ -179,7 +216,8 @@ fn validate(
     }
     let mut source_ids = BTreeSet::new();
     for source in &candidate.source_prs {
-        if !valid_repo(&source.repository)
+        if source.repository != candidate.repository
+            || !valid_repo(&source.repository)
             || source.number == 0
             || !valid_sha(&source.head_sha)
             || !valid_sha(&source.merge_commit_sha)
@@ -209,6 +247,22 @@ fn validate(
         reasons.push("EVIDENCE_MANIFEST_MISMATCH".into());
     }
 
+    if !unique_receipts(&evidence.workflow_runs, |x| x.id, |x| x.created_at.as_str()) {
+        reasons.push("INVALID_OR_DUPLICATE_WORKFLOW_ID_OR_TIMESTAMP".into());
+    }
+    if !unique_receipts(&evidence.negative_controls, |x| x.id, |x| x.created_at.as_str()) {
+        reasons.push("INVALID_OR_DUPLICATE_CONTROL_ID_OR_TIMESTAMP".into());
+    }
+    if !unique_receipts(&evidence.formal_checks, |x| x.id, |x| x.created_at.as_str()) {
+        reasons.push("INVALID_OR_DUPLICATE_FORMAL_ID_OR_TIMESTAMP".into());
+    }
+    // A GitHub job belongs to one run; replay across receipts cannot qualify two gates.
+    let mut observed_job_ids = BTreeSet::new();
+    if evidence.workflow_runs.iter().flat_map(|run| &run.jobs).any(|job| {
+        job.id == 0 || !observed_job_ids.insert(job.id)
+    }) {
+        reasons.push("INVALID_OR_REPLAYED_JOB_ID".into());
+    }
     let required_workflows = policy
         .required_workflows
         .get(&candidate.repository)
@@ -216,6 +270,9 @@ fn validate(
         .unwrap_or_default();
     if required_workflows.is_empty() {
         reasons.push("NO_REQUIRED_WORKFLOW_POLICY".into());
+    }
+    if !unique_nonempty_names(&required_workflows) {
+        reasons.push("INVALID_OR_DUPLICATE_WORKFLOW_POLICY_NAME".into());
     }
     for name in &required_workflows {
         let latest = latest_named(
@@ -236,6 +293,10 @@ fn validate(
             && run.conclusion.as_deref() == Some("success")
             && run.executed_steps > 0
             && !run.jobs.is_empty()
+            && {
+                let mut job_ids = BTreeSet::new();
+                run.jobs.iter().all(|j| job_ids.insert(j.id))
+            }
             && run.jobs.iter().all(|j| {
                 j.id > 0
                     && !j.name.trim().is_empty()
@@ -257,6 +318,9 @@ fn validate(
         .unwrap_or_default();
     if required_controls.is_empty() {
         reasons.push("NO_REQUIRED_NEGATIVE_CONTROL_POLICY".into());
+    }
+    if !unique_nonempty_names(&required_controls) {
+        reasons.push("INVALID_OR_DUPLICATE_NEGATIVE_CONTROL_POLICY_NAME".into());
     }
     for name in &required_controls {
         let latest = latest_named(
@@ -292,6 +356,9 @@ fn validate(
         .get(&candidate.repository)
         .cloned()
         .unwrap_or_default();
+    if !unique_nonempty_names(&required_formal) {
+        reasons.push("INVALID_OR_DUPLICATE_FORMAL_POLICY_NAME".into());
+    }
     for name in &required_formal {
         let latest = latest_named(
             &evidence.formal_checks,
@@ -502,6 +569,7 @@ mod tests {
         let mut e = evidence();
         let mut extra = workflow(2, &"0".repeat(40), "completed", Some("failure"));
         extra.name = "other-workflow".into();
+        extra.jobs[0].id = 10;
         e.workflow_runs.push(extra);
         let report = validate(&candidate(), &e, &policy());
         assert_eq!(report.status, QualificationStatus::Qualified);
@@ -588,6 +656,70 @@ mod tests {
             .iter()
             .any(|r| r.contains("CANDIDATE_NOT_LOCAL_ONLY")));
     }
+    #[test]
+    fn malformed_timestamp_and_duplicate_ids_block() {
+        let mut e = evidence();
+        e.workflow_runs.push(workflow(1, &"c".repeat(40), "completed", Some("success")));
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        let mut e = evidence();
+        e.negative_controls[0].created_at = "2026-02-30T00:00:00Z".into();
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        let mut e = evidence();
+        e.formal_checks[0].created_at = "2026-12-06T00:00:01+00:00".into();
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+    }
+
+    #[test]
+    fn duplicate_jobs_and_policy_block() {
+        let mut e = evidence();
+        e.workflow_runs[0].jobs.push(JobEvidence {
+            id: 9, name: "other".into(), status: "completed".into(),
+            conclusion: Some("success".into()), executed_steps: 1,
+        });
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        let mut p = policy();
+        p.required_workflows.values_mut().next().unwrap().push("CI".into());
+        assert_eq!(validate(&candidate(), &evidence(), &p).status, QualificationStatus::Blocked);
+    }
+
+    #[test]
+    fn zero_oid_and_cross_repository_source_block() {
+        let mut c = candidate();
+        c.base_sha = "0".repeat(40);
+        assert_eq!(validate(&c, &evidence(), &policy()).status, QualificationStatus::Blocked);
+        let mut c = candidate();
+        c.source_prs[0].repository = "atto-lang/atto-source.java".into();
+        assert_eq!(validate(&c, &evidence(), &policy()).status, QualificationStatus::Blocked);
+    }
+
+    #[test]
+    fn timestamp_calendar_controls() {
+        for t in ["2000-02-29T23:59:59Z", "2026-12-07T00:00:00Z"] {
+            assert!(canonical_timestamp(t));
+        }
+        for t in [
+            "1900-02-29T00:00:00Z", "2026-04-31T00:00:00Z", "2026-12-07T24:00:00Z",
+            "2026-12-07T00:00:60Z", "2026-00-07T00:00:00Z", "0000-01-01T00:00:00Z",
+        ] {
+            assert!(!canonical_timestamp(t));
+        }
+    }
+
+    #[test]
+    fn replayed_job_across_required_workflows_blocks() {
+        let mut e = evidence();
+        let mut second = workflow(2, &"c".repeat(40), "completed", Some("success"));
+        second.name = "second-CI".into();
+        e.workflow_runs.push(second);
+        let mut p = policy();
+        p.required_workflows.values_mut().next().unwrap().push("second-CI".into());
+        let report = validate(&candidate(), &e, &p);
+        assert!(report.reasons.contains(&"INVALID_OR_REPLAYED_JOB_ID".into()));
+        assert_eq!(report.status, QualificationStatus::Blocked);
+        e.workflow_runs[1].jobs[0].id = 10;
+        assert_eq!(validate(&candidate(), &e, &p).status, QualificationStatus::Qualified);
+    }
+
     #[test]
     fn missing_required_checks_block() {
         let mut p = policy();
