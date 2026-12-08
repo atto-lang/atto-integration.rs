@@ -408,9 +408,45 @@ struct ReviewedFile {
     path: String,
     mode: String,
     base: String,
-    ours: String,
-    theirs: String,
-    resolved: String,
+    ours: Option<String>,
+    theirs: Option<String>,
+    resolved: Option<String>,
+}
+
+type StageMap = BTreeMap<String, BTreeMap<u8, (String,String)>>;
+
+fn index_stages(worktree: &Path) -> Result<StageMap, Box<dyn Error>> {
+    let raw = git(worktree, ["ls-files", "--stage", "-z"])?.stdout;
+    let mut actual = StageMap::new();
+    if raw.is_empty() { return Ok(actual); }
+    if raw.last() != Some(&0) { return Err(err("malformed index inventory")); }
+    for row in raw[..raw.len()-1].split(|b| *b == 0) {
+        let row = std::str::from_utf8(row)?;
+        let (meta, path) = row.split_once('\t').ok_or("malformed index stage")?;
+        let fields: Vec<_> = meta.split(' ').collect();
+        if fields.len() != 3 || !valid_sha(fields[1]) { return Err(err("invalid index entry")); }
+        let stage = fields[2].parse::<u8>()?;
+        if stage > 3 || actual.entry(path.to_owned()).or_default()
+            .insert(stage, (fields[0].into(),fields[1].into())).is_some() {
+            return Err(err("duplicate or invalid index stage"));
+        }
+    }
+    Ok(actual)
+}
+
+// Exact tree path lookup, with no pathspec expansion. For modify/delete
+// admission, prove that the missing stage really is absent at that path.
+fn tree_entry(repo: &Path, commit: &str, path: &str) -> Result<Option<(String,String)>, Box<dyn Error>> {
+    let raw = git(repo, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", path])?.stdout;
+    if raw.is_empty() { return Ok(None); }
+    if raw.last()!=Some(&0) || raw[..raw.len()-1].contains(&0) { return Err(err("ambiguous tree entry")); }
+    let row = std::str::from_utf8(&raw[..raw.len()-1])?;
+    let (meta, name) = row.split_once('\t').ok_or("invalid tree entry")?;
+    let fields: Vec<_> = meta.split(' ').collect();
+    if name != path || fields.len()!=3 || fields[1]!="blob" || !valid_sha(fields[2]) {
+        return Err(err("unsupported tree entry"));
+    }
+    Ok(Some((fields[0].into(), fields[2].into())))
 }
 
 fn apply_reviewed_content(worktree: &Path, candidate: &Candidate, reference: &str,
@@ -424,47 +460,55 @@ fn apply_reviewed_content(worktree: &Path, candidate: &Candidate, reference: &st
     }
     let paths: Vec<_> = plan.files.iter().map(|f| f.path.clone()).collect();
     if !valid_path_inventory(&paths) { return Err(err("invalid resolution paths")); }
-    // NUL-delimited stage data. Do not infer paths from human-readable conflict messages.
-    let raw = git(worktree, ["ls-files", "--unmerged", "-z"])?.stdout;
-    if raw.is_empty() || raw.last() != Some(&0) { return Err(err("missing conflict stages")); }
-    let mut actual = BTreeMap::<String, BTreeMap<u8, (String,String)>>::new();
-    for row in raw[..raw.len()-1].split(|b| *b == 0) {
-        let row = std::str::from_utf8(row)?;
-        let (meta, path) = row.split_once('\t').ok_or("malformed conflict stage")?;
-        let fields: Vec<_> = meta.split(' ').collect();
-        if fields.len() != 3 || !matches!(fields[0], "100644" | "100755")
-            || !valid_sha(fields[1]) { return Err(err("unsupported conflict entry")); }
-        let stage = fields[2].parse::<u8>()?;
-        if !(1..=3).contains(&stage) || actual.entry(path.to_owned()).or_default()
-            .insert(stage, (fields[0].into(),fields[1].into())).is_some() {
-            return Err(err("duplicate or invalid conflict stage"));
-        }
-    }
+    let mut expected = index_stages(worktree)?;
+    let actual: StageMap = expected.iter().filter(|(_, stages)| !stages.contains_key(&0))
+        .map(|(path, stages)| (path.clone(),stages.clone())).collect();
     if actual.len() != plan.files.len() { return Err(err("incomplete conflict roster")); }
-    // Validate every resolution before touching the index. Only same-mode,
-    // regular-file three-stage conflicts are supported by this adapter.
+    let clean: BTreeSet<String> = expected.iter().filter(|(_, stages)| stages.contains_key(&0))
+        .map(|(path,_)| path.clone()).collect();
+    if changed_paths_overlap(&clean, &paths) { return Err(err("directory/file conflict unsupported")); }
+    let prior = txt(worktree, ["rev-parse","HEAD"])?;
+    let ancestor = unique_merge_base(worktree, &prior, reference)?;
+    // Validate all stages and result objects before any index mutation.
     for file in &plan.files {
         let stages = actual.get(&file.path).ok_or("resolution path not conflicted")?;
-        if stages.len()!=3 || !matches!(file.mode.as_str(),"100644"|"100755")
-            || !valid_sha(&file.resolved) || file.resolved.len()!=reference.len() {
+        let modify_delete = file.ours.is_none() ^ file.theirs.is_none();
+        if !matches!(file.mode.as_str(),"100644"|"100755")
+            || (!modify_delete && (file.ours.is_none() || file.theirs.is_none() || file.resolved.is_none()))
+            || stages.len() != if modify_delete { 2 } else { 3 } {
             return Err(err("unsupported conflict shape"));
         }
-        for (stage, oid) in [(1,&file.base),(2,&file.ours),(3,&file.theirs)] {
-            if stages.get(&stage) != Some(&(file.mode.clone(),oid.clone())) {
-                return Err(err("reviewed conflict stage mismatch"));
+        for (stage, commit, oid) in [(1,ancestor.as_str(),Some(file.base.as_str())),
+            (2,prior.as_str(),file.ours.as_deref()),(3,reference,file.theirs.as_deref())] {
+            let wanted = oid.map(|id| (file.mode.clone(),id.to_owned()));
+            if stages.get(&stage) != wanted.as_ref() || tree_entry(worktree,commit,&file.path)? != wanted {
+                return Err(err("reviewed conflict stage or original tree mismatch"));
             }
         }
-        if txt(worktree, ["cat-file", "-t", file.resolved.as_str()])? != "blob" {
-            return Err(err("resolution object is not a blob"));
+        // Reject collisions between resolution paths too.
+        let singleton = BTreeSet::from([file.path.clone()]);
+        let others: Vec<_> = paths.iter().filter(|p| *p != &file.path).cloned().collect();
+        if changed_paths_overlap(&singleton,&others) { return Err(err("overlapping resolution paths")); }
+        if let Some(blob) = &file.resolved {
+            if !valid_sha(blob) || blob.len()!=reference.len()
+                || txt(worktree, ["cat-file","-t",blob.as_str()])? != "blob" {
+                return Err(err("invalid resolution blob"));
+            }
+            expected.insert(file.path.clone(), BTreeMap::from([(0,(file.mode.clone(),blob.clone()))]));
+        } else {
+            expected.remove(&file.path);
         }
     }
     for file in &plan.files {
-        git(worktree, ["update-index", "--add", "--cacheinfo", file.mode.as_str(),
-            file.resolved.as_str(), file.path.as_str()])?;
-        git(worktree, ["checkout-index", "--force", "--", file.path.as_str()])?;
+        if let Some(blob) = &file.resolved {
+            git(worktree, ["update-index","--add","--cacheinfo",file.mode.as_str(),blob.as_str(),file.path.as_str()])?;
+            git(worktree, ["checkout-index","--force","--",file.path.as_str()])?;
+        } else {
+            git(worktree, ["--literal-pathspecs","rm","-f","--",file.path.as_str()])?;
+        }
     }
-    if !git(worktree, ["ls-files", "--unmerged", "-z"])?.stdout.is_empty() {
-        return Err(err("unresolved stages remain"));
+    if index_stages(worktree)? != expected {
+        return Err(err("resolution changed unexpected index entries"));
     }
     Ok(())
 }
@@ -488,11 +532,12 @@ fn merge_one(
                 abort_merge(worktree);
                 return Err(error);
             }
-            message.push_str("Atto-Resolution-Adapter: reviewed-content-v1\n");
+            message.push_str("Atto-Resolution-Adapter: reviewed-content-v2\n");
             for file in &plan.files {
                 // Avoid newline injection in commit metadata; bind path bytes by hash.
                 message.push_str(&format!("Atto-Resolution-Blob: {:x} {} {} {} {}\n",
-                    Sha256::digest(file.path.as_bytes()), file.base, file.ours, file.theirs, file.resolved));
+                    Sha256::digest(file.path.as_bytes()), file.base, file.ours.as_deref().unwrap_or("-"),
+                    file.theirs.as_deref().unwrap_or("-"), file.resolved.as_deref().unwrap_or("-")));
             }
         } else {
         let conflicts = command(worktree)
@@ -857,7 +902,7 @@ mod tests {
         let mut plan = ReviewedResolution { manifest_sha256:"digest".into(),
             repository:c.repository.clone(),pull_request:c.pull_request,prior_tree,incoming_head:head.clone(),
             files:vec![ReviewedFile { path:"base.txt".into(),mode:"100644".into(),
-                base,ours,theirs,resolved }] };
+                base,ours:Some(ours),theirs:Some(theirs),resolved:Some(resolved) }] };
         let original = plan.files[0].base.clone();
         plan.files[0].base = "a".repeat(40);
         assert!(merge_one(&work,&c,&head,"digest",Some(&plan)).is_err());
@@ -867,8 +912,45 @@ mod tests {
         assert_ne!(merged,main);
         assert_eq!(fs::read_to_string(work.join("base.txt")).unwrap(),"main edit\nfeature edit\n");
         assert_eq!(fs::read_to_string(work.join("feature.txt")).unwrap(),"independent\n");
-        assert!(git_test(&work,&["show","-s","--format=%B","HEAD"]).contains("Atto-Resolution-Adapter: reviewed-content-v1"));
+        assert!(git_test(&work,&["show","-s","--format=%B","HEAD"]).contains("Atto-Resolution-Adapter: reviewed-content-v2"));
         git_test(&repo,&["worktree","remove","--force",work.to_str().unwrap()]);
+    }
+    #[test]
+    fn explicit_modify_delete_preserves_independent_addition() {
+        for delete_on_incoming in [true,false] {
+            for keep in [true,false] {
+                let (_dir, repo) = init_repo();
+                let base = git_test(&repo,&["rev-parse","HEAD:base.txt"]);
+                git_test(&repo,&["checkout","-qb","feature"]);
+                if delete_on_incoming { git_test(&repo,&["rm","base.txt"]); }
+                else { fs::write(repo.join("base.txt"),"modified\n").unwrap(); }
+                fs::write(repo.join("independent.txt"),"preserve\n").unwrap();
+                git_test(&repo,&["add","."]);
+                git_test(&repo,&["commit","-qm","feature"]);
+                let head = git_test(&repo,&["rev-parse","HEAD"]);
+                let theirs = if delete_on_incoming { None } else { Some(git_test(&repo,&["rev-parse","HEAD:base.txt"])) };
+                git_test(&repo,&["checkout","-q","-"]);
+                if delete_on_incoming { fs::write(repo.join("base.txt"),"modified\n").unwrap(); }
+                else { git_test(&repo,&["rm","base.txt"]); }
+                git_test(&repo,&["add","."]);
+                git_test(&repo,&["commit","-qm","main"]);
+                let main = git_test(&repo,&["rev-parse","HEAD"]);
+                let prior_tree = git_test(&repo,&["rev-parse","HEAD^{tree}"]);
+                let ours = if delete_on_incoming { Some(git_test(&repo,&["rev-parse","HEAD:base.txt"])) } else { None };
+                let resolved = if keep { ours.clone().or(theirs.clone()) } else { None };
+                let c = candidate(head.clone());
+                let plan = ReviewedResolution { manifest_sha256:"digest".into(), repository:c.repository.clone(),
+                    pull_request:c.pull_request,prior_tree,incoming_head:head.clone(),
+                    files:vec![ReviewedFile { path:"base.txt".into(),mode:"100644".into(),base,ours,theirs,resolved }] };
+                let work = repo.join("worktree");
+                git_test(&repo,&["worktree","add","--detach",work.to_str().unwrap(),&main]);
+                merge_one(&work,&c,&head,"digest",Some(&plan)).unwrap();
+                assert_eq!(work.join("base.txt").exists(),keep);
+                assert_eq!(fs::read_to_string(work.join("independent.txt")).unwrap(),"preserve\n");
+                assert!(git_test(&work,&["status","--porcelain"]).is_empty());
+                git_test(&repo,&["worktree","remove","--force",work.to_str().unwrap()]);
+            }
+        }
     }
     #[test]
     fn conflict_aborts_and_leaves_worktree_clean() {
