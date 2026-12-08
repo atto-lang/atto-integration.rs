@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/atto-integration-core", "crates/dependency-graph", "crates/stack-planner", "crates/evidence-ledger", "crates/integration-engine", "crates/atto-integration-cli", "crates/github-discovery", "crates/staging-synthesizer", "crates/staging-materializer", "crates/staging-qualification"]
+members = ["crates/atto-integration-core", "crates/dependency-graph", "crates/stack-planner", "crates/evidence-ledger", "crates/integration-engine", "crates/atto-integration-cli", "crates/github-discovery", "crates/staging-synthesizer", "crates/staging-materializer", "crates/staging-qualification", "crates/scheduler-sqlite"]
 
 [workspace.package]
 version = "0.1.0"

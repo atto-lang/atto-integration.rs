@@ -1,0 +1,14 @@
+CREATE TABLE clock(id INTEGER PRIMARY KEY CHECK(id=1), now INTEGER NOT NULL CHECK(now BETWEEN 0 AND 9007199254740000)) STRICT;
+INSERT INTO clock VALUES(1,0);
+CREATE TABLE repo(id INTEGER PRIMARY KEY CHECK(id>0), generation INTEGER NOT NULL CHECK(generation BETWEEN 1 AND 9007199254740000)) STRICT;
+CREATE TABLE train(id INTEGER PRIMARY KEY CHECK(id>0), repo INTEGER NOT NULL REFERENCES repo(id), manifest BLOB NOT NULL UNIQUE CHECK(length(manifest)=32 AND manifest<>zeroblob(32)), state TEXT NOT NULL CHECK(state IN ('queued','running','done','failed','blocked','exhausted')), attempts INTEGER NOT NULL CHECK(attempts BETWEEN 0 AND 3), ready INTEGER NOT NULL CHECK(ready>=0), fence INTEGER NOT NULL CHECK(fence BETWEEN 0 AND 3), owner TEXT, deadline INTEGER, lease_gen INTEGER, CHECK(attempts=fence), CHECK((state='running' AND owner IS NOT NULL AND length(owner)>0 AND deadline IS NOT NULL AND lease_gen IS NOT NULL) OR (state<>'running' AND owner IS NULL AND deadline IS NULL AND lease_gen IS NULL))) STRICT;
+CREATE TABLE dep(child INTEGER NOT NULL REFERENCES train(id), parent INTEGER NOT NULL REFERENCES train(id), CHECK(child<>parent), PRIMARY KEY(child,parent)) STRICT;
+CREATE TABLE receipt(train_id INTEGER NOT NULL REFERENCES train(id), fence INTEGER NOT NULL, generation INTEGER NOT NULL, manifest BLOB NOT NULL, owner TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('pass','test_fail','infra')), PRIMARY KEY(train_id,fence)) STRICT;
+CREATE TRIGGER identity_immutable BEFORE UPDATE OF id,repo,manifest ON train BEGIN SELECT RAISE(ABORT,'immutable train identity'); END;
+CREATE TRIGGER receipt_guard BEFORE INSERT ON receipt WHEN EXISTS(SELECT 1 FROM receipt WHERE train_id=NEW.train_id AND fence=NEW.fence) OR NOT EXISTS(SELECT 1 FROM train t JOIN repo r ON r.id=t.repo CROSS JOIN clock c WHERE t.id=NEW.train_id AND t.state='running' AND t.fence=NEW.fence AND t.lease_gen=NEW.generation AND r.generation=NEW.generation AND t.manifest=NEW.manifest AND t.owner=NEW.owner AND t.deadline>c.now) BEGIN SELECT RAISE(ABORT,'stale or replayed receipt'); END;
+CREATE TRIGGER receipt_no_update BEFORE UPDATE ON receipt BEGIN SELECT RAISE(ABORT,'append only'); END;
+CREATE TRIGGER receipt_no_delete BEFORE DELETE ON receipt BEGIN SELECT RAISE(ABORT,'append only'); END;
+CREATE TRIGGER receipt_settlement AFTER INSERT ON receipt BEGIN
+ UPDATE train SET state=CASE NEW.kind WHEN 'pass' THEN 'done' WHEN 'test_fail' THEN 'failed' ELSE CASE WHEN attempts=3 THEN 'exhausted' ELSE 'queued' END END, ready=CASE WHEN NEW.kind='infra' THEN (SELECT now FROM clock)+(1 << (attempts-1)) ELSE ready END, owner=NULL, deadline=NULL, lease_gen=NULL WHERE id=NEW.train_id;
+ UPDATE train SET state='blocked' WHERE NEW.kind='test_fail' AND state IN ('queued','exhausted') AND id IN (WITH RECURSIVE affected(id) AS (SELECT child FROM dep WHERE parent=NEW.train_id UNION SELECT d.child FROM dep d JOIN affected a ON d.parent=a.id) SELECT id FROM affected);
+END;
