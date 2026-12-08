@@ -807,6 +807,32 @@ mod tests {
         );
     }
     #[test]
+    fn replayed_job_across_two_required_workflows_blocks() {
+        let mut e = evidence();
+        let mut second = workflow(2, &"c".repeat(40), "completed", Some("success"));
+        second.name = "second-CI".into();
+        second.jobs[0].id = e.workflow_runs[0].jobs[0].id;
+        e.workflow_runs.push(second);
+        let mut p = policy();
+        p.required_workflows
+            .get_mut("atto-lang/atto-source.rs")
+            .unwrap()
+            .push("second-CI".into());
+        p.required_jobs
+            .get_mut("atto-lang/atto-source.rs")
+            .unwrap()
+            .insert("second-CI".into(), vec!["tests".into()]);
+        let report = validate(&candidate(), &e, &p);
+        assert!(report.reasons.contains(&"INVALID_OR_REUSED_GLOBAL_JOB_ID".into()));
+        assert_eq!(report.status, QualificationStatus::Blocked);
+        e.workflow_runs[1].jobs[0].id = 29;
+        assert_eq!(
+            validate(&candidate(), &e, &p).status,
+            QualificationStatus::Qualified
+        );
+    }
+
+    #[test]
     fn job_roster_and_step_total_are_mandatory() {
         let mut p = policy();
         p.required_jobs.clear();
