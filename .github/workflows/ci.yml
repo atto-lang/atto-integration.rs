@@ -25,6 +25,12 @@ jobs:
           cp tools/verify-ci-source.sh "$RUNNER_TEMP/verify-ci-source.sh"
           bash "$RUNNER_TEMP/verify-ci-source.sh" before
           git rev-parse HEAD HEAD^{tree}
+      - name: Install SMT solver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends z3
+      - name: Verify formal admission models
+        run: python3 tools/verify-smt.py
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
