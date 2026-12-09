@@ -146,6 +146,17 @@ impl Scheduler {
         if owner.is_empty() || !(1..=1000).contains(&ttl) { return Err(rusqlite::Error::InvalidQuery); }
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(REAP, [])?;
+        // Commit reaping and any generated cleanup request even if this repository
+        // is quarantined. Attempting the guarded UPDATE would otherwise roll back
+        // the entire acquisition transaction on a constraint error.
+        let protocol: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='cancel_quarantine')", [], |r| r.get(0))?;
+        if protocol {
+            let blocked: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM pending_cancellation q JOIN train t ON t.repo=q.repo WHERE t.id=?)", [train], |r| r.get(0))?;
+            if blocked {
+                tx.commit()?;
+                return Ok(None);
+            }
+        }
         let lease = tx.query_row(ACQUIRE, params![train,owner,ttl], |r| Ok(Lease { train, owner: owner.into(), fence:r.get(0)?, generation:r.get(1)?, manifest:r.get(2)?, nonce:r.get(3)? })).optional()?;
         tx.commit()?;
         Ok(lease)
@@ -194,6 +205,16 @@ impl Scheduler {
     pub fn enable_cancellation_protocol(&mut self) -> Result<()> {
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(include_str!("sql/cancellation_protocol.sql"))?;
+        tx.commit()?;
+        Ok(())
+    }
+    /// Optional extension: journal still-recorded stale leases before reaping.
+    /// Requires the cancellation protocol. Cannot recover identities already reaped.
+    /// Installation and initial stale-lease sweep are one transaction.
+    pub fn enable_expiry_quarantine(&mut self) -> Result<()> {
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(include_str!("sql/expiry_quarantine.sql"))?;
+        tx.execute(REAP, [])?;
         tx.commit()?;
         Ok(())
     }
@@ -501,7 +522,7 @@ mod tests {
         assert!(s.tick(2).unwrap());
         // Reap inside a successful unrelated acquisition; pending cleanup survives.
         assert!(s.acquire(3, "worker", 2).unwrap().is_some());
-        assert!(s.acquire(2, "worker", 2).is_err());
+        assert!(s.acquire(2, "worker", 2).unwrap().is_none());
         assert_eq!(s.pending_cancellations().unwrap(), 1);
         let mut wrong = lease.clone();
         wrong.nonce = vec![7;32];
@@ -510,6 +531,27 @@ mod tests {
         assert!(!s.acknowledge_cancellation(&lease).unwrap());
         assert!(!s.cancellation_requested(&lease).unwrap());
         assert_eq!(s.pending_cancellations().unwrap(), 0);
+        assert!(s.acquire(2, "worker", 2).unwrap().is_some());
+    }
+    #[test]
+    fn unrequested_expiry_commits_cleanup_request_before_replacement() {
+        let mut s = Scheduler::create(":memory:", &[
+            Candidate { id: 1, repository: 1, manifest: [1;32], parents: vec![] },
+            Candidate { id: 2, repository: 1, manifest: [2;32], parents: vec![] },
+        ]).unwrap();
+        s.enable_cancellation_protocol().unwrap();
+        s.enable_expiry_quarantine().unwrap();
+        assert!(s.enable_expiry_quarantine().is_err());
+        let lease = s.acquire(1, "worker", 2).unwrap().unwrap();
+        assert!(s.tick(2).unwrap());
+        assert!(s.acquire(2, "worker", 2).unwrap().is_none());
+        assert_eq!(s.pending_cancellations().unwrap(), 1);
+        assert!(s.cancellation_requested(&lease).unwrap());
+        let state: String = s.db.query_row("SELECT state FROM train WHERE id=1", [], |r| r.get(0)).unwrap();
+        assert_eq!(state, "queued");
+        assert!(s.settle_fixture(&lease, FixtureVerdict::Pass).is_err());
+        assert!(s.acknowledge_cancellation(&lease).unwrap());
+        assert!(!s.acknowledge_cancellation(&lease).unwrap());
         assert!(s.acquire(2, "worker", 2).unwrap().is_some());
     }
     #[test] fn stale_and_replay_rejected() {
