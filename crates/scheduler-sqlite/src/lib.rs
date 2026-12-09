@@ -1,4 +1,5 @@
 //! Candidate local scheduler adapter. No authenticated CI or remote promotion API.
+pub mod supervisor;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Result, TransactionBehavior};
 use std::{collections::{BTreeMap, BTreeSet}, path::Path, time::Duration};
 
