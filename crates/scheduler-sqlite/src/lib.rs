@@ -62,7 +62,25 @@ impl Scheduler {
     }
     pub fn tick(&self, now: i64) -> Result<bool> {
         if !(0..=CLOCK_MAX).contains(&now) { return Err(rusqlite::Error::InvalidQuery); }
-        Ok(self.db.execute("UPDATE clock SET now=?1 WHERE id=1 AND now<=?1", [now])? == 1)
+        if now != CLOCK_MAX {
+            return Ok(self.db.execute("UPDATE clock SET now=?1 WHERE id=1 AND now<=?1", [now])? == 1);
+        }
+        // The horizon is terminal: reclaim expired leases in the same transaction
+        // as the final clock advance, preserving retry and failure classifications.
+        let tx = self.db.unchecked_transaction()?;
+        let advanced = tx.execute("UPDATE clock SET now=?1 WHERE id=1 AND now<=?1", [now])? == 1;
+        if advanced {
+            tx.execute(REAP, [])?;
+        }
+        tx.commit()?;
+        Ok(advanced)
+    }
+    /// A terminal local clock is an operational stop, not a compiler verdict.
+    /// Callers must not rewind the clock or treat queued work as qualified.
+    pub fn clock_exhausted(&self) -> Result<bool> {
+        self.db.query_row("SELECT now FROM clock WHERE id=1", [], |row| {
+            Ok(row.get::<_, i64>(0)? == CLOCK_MAX)
+        })
     }
     pub fn invalidate(&self, repo: i64) -> Result<bool> {
         Ok(self.db.execute("UPDATE repo SET generation=generation+1 WHERE id=?1 AND generation<9007199254740000", [repo])? == 1)
@@ -126,6 +144,23 @@ mod tests {
         assert!(b.settle_fixture(&x, FixtureVerdict::Pass).is_err());
         assert!(b.renew(&y, 3).unwrap());
         b.settle_fixture(&y, FixtureVerdict::Pass).unwrap();
+    }
+    #[test]
+    fn terminal_clock_reaps_expired_leases_and_reports_stop() {
+        let mut s = Scheduler::create(":memory:", &[Candidate {
+            id: 1, repository: 1, manifest: [1; 32], parents: vec![],
+        }]).unwrap();
+        assert!(!s.clock_exhausted().unwrap());
+        assert!(s.tick(CLOCK_MAX - 1).unwrap());
+        let lease = s.acquire(1, "worker", 1).unwrap().unwrap();
+        assert!(s.tick(CLOCK_MAX).unwrap());
+        assert!(s.clock_exhausted().unwrap());
+        let state: String = s.db.query_row("SELECT state FROM train WHERE id=1", [], |row| row.get(0)).unwrap();
+        assert_eq!(state, "queued");
+        assert!(s.settle_fixture(&lease, FixtureVerdict::Pass).is_err());
+        assert!(s.acquire(1, "worker", 1).unwrap().is_none());
+        assert!(!s.tick(CLOCK_MAX - 1).unwrap());
+        assert!(s.tick(CLOCK_MAX + 1).is_err());
     }
     #[test] fn stale_and_replay_rejected() {
         let mut s=Scheduler::create(":memory:",&[Candidate{id:1,repository:1,manifest:[1;32],parents:vec![]}]).unwrap();
