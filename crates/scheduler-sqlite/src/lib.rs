@@ -10,6 +10,10 @@ const ACQUIRE: &str = include_str!("sql/acquire.sql");
 const RENEW: &str = include_str!("sql/renew.sql");
 const SETTLE: &str = include_str!("sql/settle.sql");
 const CLOCK_MAX: i64 = 9_007_199_254_740_000;
+const SCHEMA_VERSION: i64 = 3;
+const RECOVER_UNREACHABLE: &str = "UPDATE train SET state=CASE WHEN attempts=3 THEN 'exhausted' ELSE 'queued' END, ready=(SELECT now FROM clock)+(1 << (attempts-1)), owner=NULL, deadline=NULL, lease_gen=NULL, lease_nonce=NULL WHERE state='running' AND (deadline<1 OR deadline>9007199254740000);";
+const DEADLINE_GUARDS: &str = "CREATE TRIGGER deadline_insert_guard BEFORE INSERT ON train WHEN NEW.deadline IS NOT NULL AND (NEW.deadline<1 OR NEW.deadline>9007199254740000) BEGIN SELECT RAISE(ABORT,'unreachable deadline'); END;
+CREATE TRIGGER deadline_update_guard BEFORE UPDATE OF deadline ON train WHEN NEW.deadline IS NOT NULL AND (NEW.deadline<1 OR NEW.deadline>9007199254740000) BEGIN SELECT RAISE(ABORT,'unreachable deadline'); END;";
 
 #[derive(Debug, Clone)]
 pub struct Candidate {
@@ -38,7 +42,8 @@ impl Scheduler {
         for t in batch { tx.execute("INSERT INTO train(id,repo,manifest,state,attempts,ready,fence) VALUES(?1,?2,?3,'queued',0,0,0)", params![t.id,t.repository,&t.manifest[..]])?; }
         for t in batch { for parent in &t.parents { tx.execute("INSERT INTO dep VALUES(?1,?2)", params![t.id,parent])?; } }
         tx.execute_batch(SEAL)?;
-        tx.pragma_update(None, "user_version", 2)?;
+        tx.execute_batch(DEADLINE_GUARDS)?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         Ok(Self { db })
     }
@@ -46,8 +51,17 @@ impl Scheduler {
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         configure(&db)?;
         let version: i64 = db.pragma_query_value(None,"user_version",|r|r.get(0))?;
-        if version != 2 { return Err(rusqlite::Error::InvalidQuery); }
+        if version != SCHEMA_VERSION { return Err(rusqlite::Error::InvalidQuery); }
         Ok(Self { db })
+    }
+    /// Explicit upgrade of a trusted v2 database. Stop all old clients and
+    /// back up the database first. Does not authenticate schema or historical receipts.
+    /// Returns the number of unreachable active leases reclaimed without a verdict.
+    /// Restored copies still require open_restored before workers access them.
+    pub fn migrate_v2(path: impl AsRef<Path>) -> Result<usize> {
+        let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        configure(&db)?;
+        migrate_v2_connection(&mut db)
     }
     /// Explicit recovery of a quarantined restored copy. Not automatic clone detection.
     /// The operator must prevent other clients from opening the copy before this succeeds.
@@ -102,6 +116,18 @@ impl Scheduler {
         self.db.execute(SETTLE,params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce,kind.as_str()])?;
         Ok(())
     }
+}
+fn migrate_v2_connection(db: &mut Connection) -> Result<usize> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version != 2 {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    let reclaimed = tx.execute(RECOVER_UNREACHABLE, [])?;
+    tx.execute_batch(DEADLINE_GUARDS)?;
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    tx.commit()?;
+    Ok(reclaimed)
 }
 fn configure(db:&Connection)->Result<()> {
     db.busy_timeout(Duration::from_secs(5))?;
@@ -161,6 +187,41 @@ mod tests {
         assert!(s.acquire(1, "worker", 1).unwrap().is_none());
         assert!(!s.tick(CLOCK_MAX - 1).unwrap());
         assert!(s.tick(CLOCK_MAX + 1).is_err());
+    }
+    #[test]
+    fn v2_deadline_migration_preserves_valid_leases_and_receipts() {
+        let batch = [
+            Candidate { id: 1, repository: 1, manifest: [1; 32], parents: vec![] },
+            Candidate { id: 2, repository: 2, manifest: [2; 32], parents: vec![] },
+            Candidate { id: 3, repository: 3, manifest: [3; 32], parents: vec![] },
+        ];
+        let mut s = Scheduler::create(":memory:", &batch).unwrap();
+        let completed = s.acquire(3, "worker", 2).unwrap().unwrap();
+        s.settle_fixture(&completed, FixtureVerdict::Pass).unwrap();
+        let invalid = s.acquire(1, "worker", 2).unwrap().unwrap();
+        let valid = s.acquire(2, "worker", 2).unwrap().unwrap();
+        s.db.execute_batch("DROP TRIGGER deadline_insert_guard; DROP TRIGGER deadline_update_guard; PRAGMA user_version=2;").unwrap();
+        s.db.execute("UPDATE train SET deadline=?1 WHERE id=1", [CLOCK_MAX + 1]).unwrap();
+        // Force failure after reaping and after the first trigger is installed.
+        s.db.execute_batch("CREATE TRIGGER deadline_update_guard AFTER UPDATE ON train BEGIN SELECT 1; END;").unwrap();
+        assert!(migrate_v2_connection(&mut s.db).is_err());
+        let deadline: i64 = s.db.query_row("SELECT deadline FROM train WHERE id=1", [], |r| r.get(0)).unwrap();
+        assert_eq!(deadline, CLOCK_MAX + 1);
+        let version: i64 = s.db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(version, 2);
+        let first_guard: i64 = s.db.query_row("SELECT count(*) FROM sqlite_master WHERE name='deadline_insert_guard'", [], |r| r.get(0)).unwrap();
+        assert_eq!(first_guard, 0);
+        s.db.execute_batch("DROP TRIGGER deadline_update_guard;").unwrap();
+        assert_eq!(migrate_v2_connection(&mut s.db).unwrap(), 1);
+        assert!(migrate_v2_connection(&mut s.db).is_err());
+        assert!(s.settle_fixture(&invalid, FixtureVerdict::Pass).is_err());
+        assert!(!s.renew(&invalid, 3).unwrap());
+        assert!(s.db.execute("UPDATE train SET deadline=?1 WHERE id=2", [CLOCK_MAX + 1]).is_err());
+        let count: i64 = s.db.query_row("SELECT count(*) FROM receipt", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 1);
+        s.settle_fixture(&valid, FixtureVerdict::Pass).unwrap();
+        let version: i64 = s.db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(version, 3);
     }
     #[test] fn stale_and_replay_rejected() {
         let mut s=Scheduler::create(":memory:",&[Candidate{id:1,repository:1,manifest:[1;32],parents:vec![]}]).unwrap();
