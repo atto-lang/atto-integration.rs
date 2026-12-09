@@ -189,6 +189,35 @@ impl Scheduler {
         Ok(self.db.execute(include_str!("sql/cancel.sql"),
             params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce])? == 1)
     }
+    /// Install the optional durable cancellation protocol in an immediate transaction.
+    /// Repeated installation errors. Trusted writers and worker cleanup remain external.
+    pub fn enable_cancellation_protocol(&mut self) -> Result<()> {
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(include_str!("sql/cancellation_protocol.sql"))?;
+        tx.commit()?;
+        Ok(())
+    }
+    /// Record an exact live lease cancellation request and quarantine its repository.
+    /// New acquisitions, renewal and settlement are fenced by persistent SQL triggers.
+    pub fn request_cancellation(&self, lease: &Lease) -> Result<bool> {
+        Ok(self.db.execute(include_str!("sql/request_cancellation.sql"),
+            params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce])? == 1)
+    }
+    /// Worker poll: an exact outstanding request, even after expiry or invalidation.
+    pub fn cancellation_requested(&self, lease: &Lease) -> Result<bool> {
+        self.db.query_row("SELECT EXISTS(SELECT 1 FROM pending_cancellation WHERE train_id=?1 AND owner=?2 AND fence=?3 AND generation=?4 AND manifest=?5 AND nonce=?6)",
+            params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce], |r| r.get(0))
+    }
+    /// Trusted acknowledgement only after actual worker cleanup. Atomically records
+    /// acknowledgement and releases any still-recorded matching lease. No verdict.
+    pub fn acknowledge_cancellation(&self, lease: &Lease) -> Result<bool> {
+        Ok(self.db.execute(include_str!("sql/ack_cancellation.sql"),
+            params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce])? == 1)
+    }
+    /// Outstanding cleanup acknowledgements; zero is not proof of process exit.
+    pub fn pending_cancellations(&self) -> Result<i64> {
+        self.db.query_row("SELECT count(*) FROM pending_cancellation", [], |r| r.get(0))
+    }
     /// Opt-in, one-time installation on a trusted v3 database. Repeated installation
     /// fails; no automatic schema upgrade. Existing clients may invalidate generations.
     pub fn enable_cache_hints(&mut self) -> Result<()> {
@@ -453,6 +482,35 @@ mod tests {
         assert!(s.release_cancelled_lease(&next).unwrap());
         let count: i64 = s.db.query_row("SELECT count(*) FROM receipt", [], |r| r.get(0)).unwrap();
         assert_eq!(count, 0);
+    }
+    #[test]
+    fn cancellation_quarantine_survives_expiry_and_reaping() {
+        let mut s = Scheduler::create(":memory:", &[
+            Candidate { id: 1, repository: 1, manifest: [1;32], parents: vec![] },
+            Candidate { id: 2, repository: 1, manifest: [2;32], parents: vec![] },
+            Candidate { id: 3, repository: 2, manifest: [3;32], parents: vec![] },
+        ]).unwrap();
+        s.enable_cancellation_protocol().unwrap();
+        assert!(s.enable_cancellation_protocol().is_err());
+        let lease = s.acquire(1, "worker", 2).unwrap().unwrap();
+        assert!(s.request_cancellation(&lease).unwrap());
+        assert!(!s.request_cancellation(&lease).unwrap());
+        assert!(s.cancellation_requested(&lease).unwrap());
+        assert!(s.renew(&lease, 3).is_err());
+        assert!(s.settle_fixture(&lease, FixtureVerdict::Pass).is_err());
+        assert!(s.tick(2).unwrap());
+        // Reap inside a successful unrelated acquisition; pending cleanup survives.
+        assert!(s.acquire(3, "worker", 2).unwrap().is_some());
+        assert!(s.acquire(2, "worker", 2).is_err());
+        assert_eq!(s.pending_cancellations().unwrap(), 1);
+        let mut wrong = lease.clone();
+        wrong.nonce = vec![7;32];
+        assert!(!s.acknowledge_cancellation(&wrong).unwrap());
+        assert!(s.acknowledge_cancellation(&lease).unwrap());
+        assert!(!s.acknowledge_cancellation(&lease).unwrap());
+        assert!(!s.cancellation_requested(&lease).unwrap());
+        assert_eq!(s.pending_cancellations().unwrap(), 0);
+        assert!(s.acquire(2, "worker", 2).unwrap().is_some());
     }
     #[test] fn stale_and_replay_rejected() {
         let mut s=Scheduler::create(":memory:",&[Candidate{id:1,repository:1,manifest:[1;32],parents:vec![]}]).unwrap();
