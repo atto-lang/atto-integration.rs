@@ -11,6 +11,12 @@ const RENEW: &str = include_str!("sql/renew.sql");
 const SETTLE: &str = include_str!("sql/settle.sql");
 const CLOCK_MAX: i64 = 9_007_199_254_740_000;
 const SCHEMA_VERSION: i64 = 3;
+const CACHE_HINT_SCHEMA: &str = "CREATE TABLE scheduler_cache_hint(repo INTEGER NOT NULL REFERENCES repo(id), generation INTEGER NOT NULL CHECK(generation>0), manifest BLOB NOT NULL REFERENCES train(manifest) CHECK(length(manifest)=32 AND manifest<>zeroblob(32)), digest BLOB NOT NULL CHECK(length(digest)=32 AND digest<>zeroblob(32)), PRIMARY KEY(repo,generation,manifest,digest)) STRICT;
+CREATE TRIGGER scheduler_hint_insert_guard BEFORE INSERT ON scheduler_cache_hint WHEN NOT EXISTS(SELECT 1 FROM repo r JOIN train t ON t.repo=r.id WHERE r.id=NEW.repo AND r.generation=NEW.generation AND t.manifest=NEW.manifest) OR EXISTS(SELECT 1 FROM scheduler_cache_hint h WHERE h.repo=NEW.repo AND h.generation=NEW.generation AND h.manifest=NEW.manifest AND h.digest=NEW.digest) BEGIN SELECT RAISE(ABORT,'stale or duplicate hint'); END;
+CREATE TRIGGER scheduler_hint_no_update BEFORE UPDATE ON scheduler_cache_hint BEGIN SELECT RAISE(ABORT,'append only'); END;
+CREATE TRIGGER scheduler_hint_no_delete BEFORE DELETE ON scheduler_cache_hint BEGIN SELECT RAISE(ABORT,'append only'); END;";
+const STORE_CACHE_HINT: &str = "INSERT INTO scheduler_cache_hint SELECT r.id,r.generation,t.manifest,?7 FROM train t JOIN repo r ON r.id=t.repo CROSS JOIN clock c WHERE t.id=?1 AND t.owner=?2 AND t.fence=?3 AND t.lease_gen=?4 AND t.manifest=?5 AND t.lease_nonce=?6 AND t.state='running' AND t.deadline>c.now AND r.generation=t.lease_gen AND NOT EXISTS(SELECT 1 FROM scheduler_cache_hint h WHERE h.repo=r.id AND h.generation=r.generation AND h.manifest=t.manifest AND h.digest=?7);";
+const LOOKUP_CACHE_HINT: &str = "SELECT EXISTS(SELECT 1 FROM train t JOIN repo r ON r.id=t.repo CROSS JOIN clock c JOIN scheduler_cache_hint h ON h.repo=r.id AND h.generation=r.generation AND h.manifest=t.manifest WHERE t.id=?1 AND t.owner=?2 AND t.fence=?3 AND t.lease_gen=?4 AND t.manifest=?5 AND t.lease_nonce=?6 AND t.state='running' AND t.deadline>c.now AND r.generation=t.lease_gen AND h.digest=?7);";
 const RECOVER_UNREACHABLE: &str = "UPDATE train SET state=CASE WHEN attempts=3 THEN 'exhausted' ELSE 'queued' END, ready=(SELECT now FROM clock)+(1 << (attempts-1)), owner=NULL, deadline=NULL, lease_gen=NULL, lease_nonce=NULL WHERE state='running' AND (deadline<1 OR deadline>9007199254740000);";
 const DEADLINE_GUARDS: &str = "CREATE TRIGGER deadline_insert_guard BEFORE INSERT ON train WHEN NEW.deadline IS NOT NULL AND (NEW.deadline<1 OR NEW.deadline>9007199254740000) BEGIN SELECT RAISE(ABORT,'unreachable deadline'); END;
 CREATE TRIGGER deadline_update_guard BEFORE UPDATE OF deadline ON train WHEN NEW.deadline IS NOT NULL AND (NEW.deadline<1 OR NEW.deadline>9007199254740000) BEGIN SELECT RAISE(ABORT,'unreachable deadline'); END;";
@@ -110,6 +116,30 @@ impl Scheduler {
     pub fn renew(&self, lease: &Lease, ttl: i64) -> Result<bool> {
         if !(1..=1000).contains(&ttl) { return Err(rusqlite::Error::InvalidQuery); }
         Ok(self.db.execute(RENEW,params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce,ttl])? == 1)
+    }
+    /// Opt-in, one-time installation on a trusted v3 database. Repeated installation
+    /// fails; no automatic schema upgrade. Existing clients may invalidate generations.
+    pub fn enable_cache_hints(&mut self) -> Result<()> {
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(CACHE_HINT_SCHEMA)?;
+        tx.commit()?;
+        Ok(())
+    }
+    /// Stores a caller-supplied advisory digest against the active lease's
+    /// repository generation and sealed manifest. Does not authenticate evidence.
+    pub fn store_cache_hint(&self, lease: &Lease, digest: &[u8; 32]) -> Result<bool> {
+        if *digest == [0; 32] {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        Ok(self.db.execute(STORE_CACHE_HINT, params![lease.train, lease.owner, lease.fence, lease.generation, lease.manifest, lease.nonce, &digest[..]])? == 1)
+    }
+    /// Advisory snapshot only. A true result is neither proof of qualification
+    /// nor an authorization to skip CI, settle work, or promote a candidate.
+    pub fn has_cache_hint(&self, lease: &Lease, digest: &[u8; 32]) -> Result<bool> {
+        if *digest == [0; 32] {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        self.db.query_row(LOOKUP_CACHE_HINT, params![lease.train, lease.owner, lease.fence, lease.generation, lease.manifest, lease.nonce, &digest[..]], |row| row.get(0))
     }
     /// Fixture verdicts only; not an authorization interface. SQL trigger settles atomically.
     pub fn settle_fixture(&self, lease: &Lease, kind: FixtureVerdict) -> Result<()> {
@@ -222,6 +252,38 @@ mod tests {
         s.settle_fixture(&valid, FixtureVerdict::Pass).unwrap();
         let version: i64 = s.db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
         assert_eq!(version, 3);
+    }
+    #[test]
+    fn cache_hints_share_live_scheduler_generation() {
+        let mut s = Scheduler::create(":memory:", &[Candidate {
+            id: 1, repository: 1, manifest: [1; 32], parents: vec![],
+        }]).unwrap();
+        s.enable_cache_hints().unwrap();
+        assert!(s.enable_cache_hints().is_err());
+        let old = s.acquire(1, "worker", 2).unwrap().unwrap();
+        let digest = [7; 32];
+        assert!(s.store_cache_hint(&old, &digest).unwrap());
+        assert!(!s.store_cache_hint(&old, &digest).unwrap());
+        assert!(s.has_cache_hint(&old, &digest).unwrap());
+        assert!(!s.has_cache_hint(&old, &[8; 32]).unwrap());
+        assert!(s.store_cache_hint(&old, &[0; 32]).is_err());
+        s.settle_fixture(&old, FixtureVerdict::Infrastructure).unwrap();
+        assert!(!s.has_cache_hint(&old, &digest).unwrap());
+        assert!(s.tick(1).unwrap());
+        let retry = s.acquire(1, "worker", 2).unwrap().unwrap();
+        assert!(s.has_cache_hint(&retry, &digest).unwrap());
+        assert!(!s.store_cache_hint(&old, &digest).unwrap());
+        assert!(s.invalidate(1).unwrap());
+        assert!(!s.has_cache_hint(&retry, &digest).unwrap());
+        assert!(!s.store_cache_hint(&retry, &digest).unwrap());
+        assert!(s.acquire(1, "worker", 2).unwrap().is_none());
+        assert!(s.tick(3).unwrap());
+        let fresh = s.acquire(1, "worker", 2).unwrap().unwrap();
+        assert!(!s.has_cache_hint(&fresh, &digest).unwrap());
+        assert!(s.store_cache_hint(&fresh, &digest).unwrap());
+        assert!(s.has_cache_hint(&fresh, &digest).unwrap());
+        let count: i64 = s.db.query_row("SELECT count(*) FROM receipt", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 1); // only the explicit infrastructure fixture verdict
     }
     #[test] fn stale_and_replay_rejected() {
         let mut s=Scheduler::create(":memory:",&[Candidate{id:1,repository:1,manifest:[1;32],parents:vec![]}]).unwrap();
