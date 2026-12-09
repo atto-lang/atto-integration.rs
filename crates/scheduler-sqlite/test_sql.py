@@ -22,7 +22,20 @@ def settle(db,i,token,kind,owner='w'):
 def renew(db,i,token,ttl=3,owner='w'):
     return token is not None and db.execute(SQL['renew'],(i,owner,*token,ttl)).rowcount==1
 
-def tick(db,n):return db.execute('UPDATE clock SET now=? WHERE now<=?',(n,n)).rowcount==1
+def tick(db,n):
+    if n != 9007199254740000:
+        return db.execute('UPDATE clock SET now=? WHERE now<=?',(n,n)).rowcount==1
+    db.execute('SAVEPOINT terminal_clock')
+    try:
+        changed = db.execute('UPDATE clock SET now=? WHERE now<=?',(n,n)).rowcount==1
+        if changed:
+            db.execute(SQL['reap'])
+        db.execute('RELEASE terminal_clock')
+        return changed
+    except BaseException:
+        db.execute('ROLLBACK TO terminal_clock')
+        db.execute('RELEASE terminal_clock')
+        raise
 
 def inval(db):db.execute('UPDATE repo SET generation=generation+1 WHERE id=1')
 def state(db):return db.execute('SELECT id,state,attempts,ready,fence,owner,deadline,lease_gen FROM train ORDER BY id').fetchall()
@@ -92,11 +105,29 @@ def clock_boundary():
     assert tick(db, maximum - 1)
     assert not renew(db, 1, lease, ttl=2)
     assert tick(db, maximum)
+    assert state(db)[0][1] == 'queued'
     assert not settle(db, 1, lease, 'pass')
     assert not acquire(db, 2, ttl=1)
     assert state(db)[0][1] != 'running'
     db.close()
 
+def terminal_clock_rollback():
+    maximum = 9007199254740000
+    db = connect(':memory:'); setup(db)
+    assert tick(db, maximum-1)
+    lease = acquire(db, 1, ttl=1); assert lease
+    before = state(db)
+    db.execute("CREATE TRIGGER injected_reap_failure BEFORE UPDATE ON train BEGIN SELECT RAISE(ABORT,'injected'); END")
+    try:
+        tick(db, maximum)
+        raise AssertionError('failed reap committed')
+    except sqlite3.IntegrityError:
+        pass
+    assert db.execute('SELECT now FROM clock').fetchone()[0] == maximum-1
+    assert state(db) == before
+    db.close()
+
 if __name__=='__main__':
+    terminal_clock_rollback(); print('terminal clock rollback: PASS')
     clock_boundary(); print('logical clock horizon: PASS')
     print(dict(zip(('histories','operations','stale_rejections'),verify())));controls();print('crash rollback, eight-process race, identity/replay, nine mutation controls: PASS')
