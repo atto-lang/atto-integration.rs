@@ -80,5 +80,23 @@ def controls():
       try:db.execute(sql);raise AssertionError(sql)
       except sqlite3.IntegrityError:pass
     db.close()
+def clock_boundary():
+    maximum = 9007199254740000
+    db = connect(':memory:'); setup(db)
+    assert tick(db, maximum - 2)
+    assert not acquire(db, 1, ttl=3)
+    lease = acquire(db, 1, ttl=1); assert lease
+    assert not renew(db, 1, lease, ttl=3)
+    assert renew(db, 1, lease, ttl=2)
+    assert state(db)[0][6] == maximum
+    assert tick(db, maximum - 1)
+    assert not renew(db, 1, lease, ttl=2)
+    assert tick(db, maximum)
+    assert not settle(db, 1, lease, 'pass')
+    assert not acquire(db, 2, ttl=1)
+    assert state(db)[0][1] != 'running'
+    db.close()
+
 if __name__=='__main__':
+    clock_boundary(); print('logical clock horizon: PASS')
     print(dict(zip(('histories','operations','stale_rejections'),verify())));controls();print('crash rollback, eight-process race, identity/replay, nine mutation controls: PASS')
