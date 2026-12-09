@@ -35,6 +35,43 @@ pub struct Lease { pub train: i64, pub owner: String, pub fence: i64, pub genera
 pub enum FixtureVerdict { Pass, TestFail, Infrastructure }
 impl FixtureVerdict { fn as_str(self) -> &'static str { match self { Self::Pass=>"pass", Self::TestFail=>"test_fail", Self::Infrastructure=>"infra" } } }
 
+/// Unauthenticated advisory observation supplied by a trusted collector.
+/// All IDs, digests and sequencing must be independently verified before use.
+#[derive(Debug, Clone)]
+pub struct CacheObservation {
+    pub repo: i64,
+    pub generation: i64,
+    pub manifest: [u8; 32],
+    pub run_id: i64,
+    pub attempt: i64,
+    pub seq: i64,
+    pub tree: Vec<u8>,
+    pub head: Vec<u8>,
+    pub policy: [u8; 32],
+    pub profile: [u8; 32],
+    pub toolchain: [u8; 32],
+    pub environment: [u8; 32],
+    pub dependencies: [u8; 32],
+    pub harness: [u8; 32],
+    pub workflow: [u8; 32],
+    pub status: ObservationStatus,
+    pub material_steps: i64,
+    pub complete_roster: bool,
+    pub negative_controls: bool,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObservationStatus { Pass, Fail, NotExecuted, Pending, Revoked }
+impl ObservationStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Pass => "PASS",
+            Self::Fail => "FAIL",
+            Self::NotExecuted => "NOT_EXECUTED",
+            Self::Pending => "PENDING",
+            Self::Revoked => "REVOKED",
+        }
+    }
+}
 pub struct Scheduler { db: Connection }
 impl Scheduler {
     pub fn create(path: impl AsRef<Path>, batch: &[Candidate]) -> Result<Self> {
@@ -140,6 +177,39 @@ impl Scheduler {
             return Err(rusqlite::Error::InvalidQuery);
         }
         self.db.query_row(LOOKUP_CACHE_HINT, params![lease.train, lease.owner, lease.fence, lease.generation, lease.manifest, lease.nonce, &digest[..]], |row| row.get(0))
+    }
+    /// Installs the optional observation ledger atomically; repeated installation errors.
+    pub fn enable_observation_ledger(&mut self) -> Result<()> {
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(include_str!("sql/cache_observation.sql"))?;
+        tx.commit()?;
+        Ok(())
+    }
+    /// Record observations even after worker lease expiry, so late revocations
+    /// remain effective. Requires the current repository generation and manifest.
+    /// Caller authentication and external freshness are not provided by this API.
+    pub fn append_observation(&self, o: &CacheObservation) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO scheduler_observation VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+            params![o.repo,o.generation,&o.manifest[..],o.run_id,o.attempt,o.seq,
+                &o.tree,&o.head,&o.policy[..],&o.profile[..],&o.toolchain[..],&o.environment[..],
+                &o.dependencies[..],&o.harness[..],&o.workflow[..],o.status.as_str(),
+                o.material_steps,o.complete_roster,o.negative_controls],
+        )?;
+        Ok(())
+    }
+    /// Advisory snapshot, not authorization to skip CI, settle, or promote.
+    /// Requires a live lease and complete expected observation identity.
+    pub fn has_observation_hint(&self, lease: &Lease, o: &CacheObservation) -> Result<bool> {
+        if o.status != ObservationStatus::Pass {
+            return Ok(false);
+        }
+        self.db.query_row(include_str!("sql/lookup_observation.sql"),
+            params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce,
+                o.repo,o.generation,&o.manifest[..],o.run_id,o.attempt,o.seq,
+                &o.tree,&o.head,&o.policy[..],&o.profile[..],&o.toolchain[..],&o.environment[..],
+                &o.dependencies[..],&o.harness[..],&o.workflow[..],
+                o.material_steps,o.complete_roster,o.negative_controls], |row| row.get(0))
     }
     /// Fixture verdicts only; not an authorization interface. SQL trigger settles atomically.
     pub fn settle_fixture(&self, lease: &Lease, kind: FixtureVerdict) -> Result<()> {
@@ -284,6 +354,31 @@ mod tests {
         assert!(s.has_cache_hint(&fresh, &digest).unwrap());
         let count: i64 = s.db.query_row("SELECT count(*) FROM receipt", [], |row| row.get(0)).unwrap();
         assert_eq!(count, 1); // only the explicit infrastructure fixture verdict
+    }
+    #[test]
+    fn observation_revocation_hides_pass_without_settlement() {
+        let mut s = Scheduler::create(":memory:", &[Candidate {
+            id: 1, repository: 1, manifest: [1; 32], parents: vec![],
+        }]).unwrap();
+        s.enable_observation_ledger().unwrap();
+        assert!(s.enable_observation_ledger().is_err());
+        let lease = s.acquire(1, "worker", 2).unwrap().unwrap();
+        let pass = CacheObservation {
+            repo: 1, generation: 1, manifest: [1;32], run_id: 10, attempt: 1, seq: 1,
+            tree: vec![2;20], head: vec![3;20], policy: [4;32], profile: [5;32],
+            toolchain: [6;32], environment: [7;32], dependencies: [8;32],
+            harness: [9;32], workflow: [10;32], status: ObservationStatus::Pass,
+            material_steps: 3, complete_roster: true, negative_controls: true,
+        };
+        s.append_observation(&pass).unwrap();
+        assert!(s.has_observation_hint(&lease, &pass).unwrap());
+        let mut revoked = pass.clone();
+        revoked.seq = 2;
+        revoked.status = ObservationStatus::Revoked;
+        s.append_observation(&revoked).unwrap();
+        assert!(!s.has_observation_hint(&lease, &pass).unwrap());
+        let count: i64 = s.db.query_row("SELECT count(*) FROM receipt", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 0);
     }
     #[test] fn stale_and_replay_rejected() {
         let mut s=Scheduler::create(":memory:",&[Candidate{id:1,repository:1,manifest:[1;32],parents:vec![]}]).unwrap();
