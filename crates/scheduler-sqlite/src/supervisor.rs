@@ -276,7 +276,14 @@ mod tests {
         s.begin_drain().unwrap();
         assert!(!s.abandon_unpermitted_worker(&lease).unwrap());
         assert!(s.request_cancellation(&lease).unwrap());
-        assert!(!s.acknowledge_cancellation(&lease).unwrap_or(false));
+        match s.acknowledge_cancellation(&lease) {
+            Err(rusqlite::Error::SqliteFailure(code, Some(message))) => {
+                assert_eq!(code.extended_code, 1811); // SQLITE_CONSTRAINT_TRIGGER
+                assert_eq!(message, "worker cleanup pending");
+            }
+            other => panic!("expected worker cleanup trigger denial, got {other:?}"),
+        }
+        assert_eq!(s.db.query_row("SELECT count(*) FROM cancel_ack", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
         let status = s.poll_tracked_drain().unwrap();
         assert_eq!(status.pending_workers, 1);
         assert_eq!(status.pending_cancellations, 1);
