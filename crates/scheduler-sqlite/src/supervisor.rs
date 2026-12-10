@@ -4,7 +4,7 @@ use crate::{Lease, Scheduler, REAP};
 use rusqlite::{params, TransactionBehavior};
 use std::{
     io,
-    process::{Child, ExitStatus},
+    process::{Child, Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
 
@@ -29,7 +29,55 @@ pub struct OwnedWorker {
     acknowledged: bool,
 }
 
+/// Atomically claim and authorize a previously unregistered exact lease.
+/// A denied authorization rolls back the registration; a failed/uncertain commit
+/// is never permission to spawn. No reaping or external I/O inside this transaction.
+fn prepare_launch(scheduler: &mut Scheduler, lease: &Lease) -> rusqlite::Result<bool> {
+    let tx = scheduler.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let enabled: bool = tx.query_row(
+        "SELECT count(*)=4 FROM sqlite_schema WHERE type='trigger' AND name IN ('cancel_quarantine','quarantine_stale_release','worker_replacement_guard','worker_launch_intent_guard')",
+        [], |r| r.get(0),
+    )?;
+    if !enabled {
+        tx.rollback()?;
+        return Ok(false);
+    }
+    let l = lease;
+    if tx.execute(include_str!("sql/register_worker.sql"),
+        params![l.train,l.owner,l.fence,l.generation,l.manifest,l.nonce])? != 1
+        || tx.execute(include_str!("sql/authorize_worker_launch.sql"),
+        params![l.train,l.owner,l.fence,l.generation,l.manifest,l.nonce])? != 1
+    {
+        tx.rollback()?;
+        return Ok(false);
+    }
+    tx.commit()?;
+    Ok(true)
+}
+
 impl OwnedWorker {
+    /// Preferred trusted direct-child launcher. Requires all four local extensions.
+    /// The supplied command must be a reviewed local worker, not guest input.
+    /// The worker must treat stdin EOF as STOP; callers must avoid undrained output pipes.
+    /// Once launch authorization commits, any spawn error leaves ownership unresolved.
+    /// Cancellation may race between commit and spawn: retain the claim until actual
+    /// cleanup is established. This is not process-tree containment or restart adoption.
+    pub fn spawn_registered(
+        scheduler: &mut Scheduler,
+        lease: &Lease,
+        command: &mut Command,
+    ) -> Result<Option<Self>, Box<dyn std::error::Error>> {
+        if !prepare_launch(scheduler, lease)? {
+            return Ok(None);
+        }
+        let child = command.stdin(Stdio::piped()).spawn()?;
+        Ok(Some(Self {
+            lease: lease.clone(), child, deadline: None, exit: None,
+            kill_sent: false, acknowledged: false,
+        }))
+    }
+
+    /// Legacy trusted adapter; does not register or authorize launch.
     /// Takes ownership of a directly spawned child. On invalid configuration,
     /// return the child so the caller retains responsibility for it.
     pub fn new(lease: Lease, child: Child) -> Result<Self, Child> {
@@ -162,6 +210,28 @@ mod tests {
     }
 
     #[test]
+    fn atomic_launch_denial_does_not_leave_claim() {
+        let mut s = Scheduler::create(":memory:", &[Candidate {
+            id: 1, repository: 1, manifest: [1;32], parents: vec![],
+        }]).unwrap();
+        let lease = s.acquire(1, "worker", 5).unwrap().unwrap();
+        assert!(!prepare_launch(&mut s, &lease).unwrap());
+        s.enable_cancellation_protocol().unwrap();
+        s.enable_expiry_quarantine().unwrap();
+        s.enable_worker_registry().unwrap();
+        s.enable_worker_launch_gate().unwrap();
+        s.db.execute_batch("CREATE TRIGGER inject_launch_failure BEFORE INSERT ON worker_launch_intent BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
+        assert!(prepare_launch(&mut s, &lease).is_err());
+        assert_eq!(s.pending_workers().unwrap(), 0);
+        s.db.execute_batch("DROP TRIGGER inject_launch_failure;").unwrap();
+        s.begin_drain().unwrap();
+        assert!(!prepare_launch(&mut s, &lease).unwrap());
+        assert_eq!(s.pending_workers().unwrap(), 0);
+        let count: i64 = s.db.query_row("SELECT count(*) FROM worker_claim", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[test]
     fn owned_child_stop_requires_exit_and_cleanup_guard() {
         for mode in ["graceful", "forced"] {
             let mut s = Scheduler::create(":memory:", &[
@@ -171,14 +241,14 @@ mod tests {
             s.enable_cancellation_protocol().unwrap();
             s.enable_expiry_quarantine().unwrap();
             s.enable_worker_registry().unwrap();
+            s.enable_worker_launch_gate().unwrap();
             let lease = s.acquire(1, "worker", 5).unwrap().unwrap();
-            assert!(s.register_worker(&lease).unwrap());
-            let child = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact","supervisor::tests::fixture_child","--nocapture"])
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command.args(["--exact","supervisor::tests::fixture_child","--nocapture"])
                 .env("ATTO_OWNED_CHILD_FIXTURE", mode)
-                .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null())
-                .spawn().unwrap();
-            let mut w = OwnedWorker::new(lease, child).unwrap();
+                .stdout(Stdio::null()).stderr(Stdio::null());
+            let mut w = OwnedWorker::spawn_registered(&mut s, &lease, &mut command).unwrap().unwrap();
+            assert!(OwnedWorker::spawn_registered(&mut s, &lease, &mut command).unwrap().is_none());
             assert_eq!(w.poll_stop().unwrap(), StopProgress::NotRequested);
             let grace = if mode == "graceful" { Duration::from_secs(2) } else { Duration::ZERO };
             assert!(w.begin_stop(&mut s, grace).unwrap());
