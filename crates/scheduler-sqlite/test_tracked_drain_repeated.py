@@ -24,7 +24,7 @@ def step(state, event):
             if accepted:
                 cleaned |= bit
         elif event.startswith('cancel'):
-            # Exercise the legacy release path even without worker cleanup evidence.
+            # Legacy release does not clear the separately journaled worker debt.
             accepted = bool(running & bit and not expired)
             if accepted:
                 running &= ~bit
@@ -77,7 +77,7 @@ def explore():
                 paths[nxt] = paths[state] + (event,)
                 queue.append(nxt)
     assert count_witnesses == {0, 1, 2}, count_witnesses
-    assert witnesses == {0, 1, 2}, witnesses  # each count independently prevents false quiescence
+    assert witnesses == {0, 1, 2}, witnesses  # each omitted count permits false quiescence
     return paths, edges
 
 
