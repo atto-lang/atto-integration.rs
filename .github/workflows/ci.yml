@@ -36,6 +36,8 @@ jobs:
         name: Tracked drain WAL reopen and rollback differential
       - run: python3 crates/scheduler-sqlite/test_tracked_drain_crash.py
         name: Tracked drain abrupt writer exit before and after commit
+      - run: python3 crates/scheduler-sqlite/test_tracked_drain_concurrent.py
+        name: Tracked drain WAL snapshots and concurrent writer exclusion
       - run: python3 crates/scheduler-sqlite/test_repeated_incarnations.py
         name: Repeated worker incarnation SQL differential
       - run: cargo run -p staging-qualification -- --help
