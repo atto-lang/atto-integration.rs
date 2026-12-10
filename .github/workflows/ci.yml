@@ -13,11 +13,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Bind exact candidate head and tree
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all
+      - run: cargo fmt --all -- --check
         name: Format
       - run: cargo clippy --workspace --all-targets -- -D warnings
         name: Clippy
@@ -27,6 +36,10 @@ jobs:
         name: Distinct-event tracked drain SQL differential
       - run: python3 crates/scheduler-sqlite/test_tracked_drain_repeated.py
         name: Repeated-event tracked drain model and SQL differential
+      - run: node verification/tracked-drain-permit-model.mjs
+        name: Permit-to-spawn gap and conditional ranking model
+      - run: node verification/tracked-drain-split-registration-model.mjs
+        name: Split registration compositional ranking model
       - run: python3 crates/scheduler-sqlite/test_repeated_incarnations.py
         name: Repeated worker incarnation SQL differential
       - run: cargo run -p staging-qualification -- --help
