@@ -3,6 +3,20 @@ pub mod supervisor;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Result, TransactionBehavior};
 use std::{collections::{BTreeMap, BTreeSet}, path::Path, time::Duration};
 
+/// One serialized snapshot of tracked local drain obligations. Counts can overlap.
+/// Zero debt is not proof of external exit, resource cleanup or restored-copy safety.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrackedDrainStatus {
+    pub running_leases: i64,
+    pub pending_workers: i64,
+    pub pending_cancellations: i64,
+}
+impl TrackedDrainStatus {
+    pub fn locally_quiescent(&self) -> bool {
+        self.running_leases == 0 && self.pending_workers == 0 && self.pending_cancellations == 0
+    }
+}
+
 const SCHEMA: &str = include_str!("sql/schema.sql");
 const SEAL: &str = include_str!("sql/seal.sql");
 const REAP: &str = include_str!("sql/reap.sql");
@@ -189,6 +203,8 @@ impl Scheduler {
     pub fn is_draining(&self) -> Result<bool> {
         self.db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='scheduler_drain_guard')", [], |r| r.get(0))
     }
+    /// Legacy lease-only count; zero can coexist with pending cleanup debt.
+    /// Use poll_tracked_drain when all tracking extensions are enabled.
     /// Reap expired/invalidated leases and report remaining recorded active work.
     /// The caller must advance the logical clock and independently confirm worker exit.
     pub fn poll_drain(&mut self) -> Result<i64> {
@@ -201,6 +217,30 @@ impl Scheduler {
         let running = tx.query_row("SELECT count(*) FROM train WHERE state='running'", [], |r| r.get(0))?;
         tx.commit()?;
         Ok(running)
+    }
+    /// Reap and report every tracked local debt in one immediate transaction.
+    /// Requires drain, cancellation, expiry quarantine, registry and launch gate.
+    /// Missing extensions are an error, never an inferred zero count.
+    /// Trusted schema and consistent use of registered launchers are prerequisites.
+    pub fn poll_tracked_drain(&mut self) -> Result<TrackedDrainStatus> {
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let enabled: bool = tx.query_row(
+            "SELECT count(*)=5 FROM sqlite_schema WHERE type='trigger' AND name IN ('scheduler_drain_guard','cancel_quarantine','quarantine_stale_release','worker_replacement_guard','worker_launch_intent_guard')",
+            [], |r| r.get(0),
+        )?;
+        if !enabled {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        tx.execute(REAP, [])?;
+        let status = tx.query_row(include_str!("sql/tracked_drain_status.sql"), [], |r| {
+            Ok(TrackedDrainStatus {
+                running_leases: r.get(0)?,
+                pending_workers: r.get(1)?,
+                pending_cancellations: r.get(2)?,
+            })
+        })?;
+        tx.commit()?;
+        Ok(status)
     }
     /// Release an exact active lease only after cancellation is acknowledged and
     /// its worker has stopped using resources. Preserves attempts and retry backoff.
@@ -672,6 +712,37 @@ mod tests {
         assert!(s.confirm_worker_cleanup(&second).unwrap());
         assert!(s.acknowledge_cancellation(&second).unwrap());
         assert!(!s.authorize_worker_launch(&second).unwrap());
+    }
+    #[test]
+    fn tracked_drain_does_not_confuse_lease_expiry_with_worker_cleanup() {
+        let mut s = Scheduler::create(":memory:", &[
+            Candidate { id: 1, repository: 1, manifest: [1;32], parents: vec![] },
+            Candidate { id: 2, repository: 2, manifest: [2;32], parents: vec![] },
+        ]).unwrap();
+        assert!(s.poll_tracked_drain().is_err());
+        s.enable_cancellation_protocol().unwrap();
+        s.enable_expiry_quarantine().unwrap();
+        s.enable_worker_registry().unwrap();
+        s.enable_worker_launch_gate().unwrap();
+        let a = s.acquire(1, "worker-a", 2).unwrap().unwrap();
+        let b = s.acquire(2, "worker-b", 2).unwrap().unwrap();
+        for lease in [&a, &b] {
+            assert!(s.register_worker(lease).unwrap());
+            assert!(s.authorize_worker_launch(lease).unwrap());
+        }
+        assert!(s.poll_tracked_drain().is_err());
+        assert_eq!(s.begin_drain().unwrap(), 2);
+        assert!(s.tick(2).unwrap());
+        assert_eq!(s.poll_drain().unwrap(), 0);
+        let status = s.poll_tracked_drain().unwrap();
+        assert_eq!(status, TrackedDrainStatus { running_leases: 0, pending_workers: 2, pending_cancellations: 2 });
+        assert!(!status.locally_quiescent());
+        for lease in [&a, &b] {
+            assert!(s.confirm_worker_cleanup(lease).unwrap());
+            assert!(!s.poll_tracked_drain().unwrap().locally_quiescent());
+            assert!(s.acknowledge_cancellation(lease).unwrap());
+        }
+        assert!(s.poll_tracked_drain().unwrap().locally_quiescent());
     }
     #[test] fn stale_and_replay_rejected() {
         let mut s=Scheduler::create(":memory:",&[Candidate{id:1,repository:1,manifest:[1;32],parents:vec![]}]).unwrap();
