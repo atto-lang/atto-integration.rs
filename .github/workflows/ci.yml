@@ -74,6 +74,6 @@ jobs:
           set -eu
           z3 -smt2 crates/scheduler-sqlite/tracked_drain_parametric.smt2 > "$RUNNER_TEMP/tracked-drain-smt.out"
           cat "$RUNNER_TEMP/tracked-drain-smt.out"
-          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat > "$RUNNER_TEMP/tracked-drain-smt.expected"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat unsat sat unsat unsat sat unsat > "$RUNNER_TEMP/tracked-drain-smt.expected"
           diff -u "$RUNNER_TEMP/tracked-drain-smt.expected" "$RUNNER_TEMP/tracked-drain-smt.out"
           test -z "$(git status --porcelain)"

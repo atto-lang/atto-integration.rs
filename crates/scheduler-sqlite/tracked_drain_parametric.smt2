@@ -55,3 +55,26 @@
 ; 12: unfair repeated drain stutters while nonquiet
 (push)(assert (= op 0))(assert (not (quiet r c q a)))
 (assert (and (= ep e) (= rp r) (= cp c) (= qp q) (= ap a)))(check-sat)(pop)
+; 13: include the shared expiry bit in strict descent, even if no worker changes.
+(push)(assert (or (distinct e ep) (distinct r rp) (distinct c cp) (distinct q qp) (distinct a ap)))
+(assert (>= (+ after (ite ep 0 1)) (+ before (ite e 0 1))))(check-sat)(pop)
+; 14: omitting that bit misses a first expiry of an already-clean worker.
+(push)(assert (= op 1))(assert (not e))(assert (quiet r c q a))(assert (= after before))(check-sat)(pop)
+; Abstract aggregation: N workers, K changed workers, and sums of local ranks.
+; The per-worker obligations above justify the sum-loss premise by addition.
+(declare-const n Int)
+(declare-const k Int)
+(declare-const sum0 Int)
+(declare-const sum1 Int)
+(assert (and (<= 0 n) (<= 0 k) (<= k n)))
+(assert (and (<= 0 sum0) (<= sum0 (* 4 n)) (<= 0 sum1) (<= sum1 (* 4 n))))
+; 15: global rank bounded for arbitrary finite N, including N=0.
+(push)(assert (or (< (+ sum0 (ite e 0 1)) 0) (> (+ sum0 (ite e 0 1)) (+ (* 4 n) 1))))(check-sat)(pop)
+; 16: additive descent from local loss >= K, or a newly expired shared flag.
+(push)(assert (<= sum1 (- sum0 k)))(assert (or (> k 0) (distinct e ep)))
+(assert (>= (+ sum1 (ite ep 0 1)) (+ sum0 (ite e 0 1))))(check-sat)(pop)
+; 17: dropping the strict local-loss premise admits progress without descent.
+(push)(assert (> k 0))(assert (= e ep))(assert (= sum1 sum0))
+(assert (>= (+ sum1 (ite ep 0 1)) (+ sum0 (ite e 0 1))))(check-sat)(pop)
+; 18: a legal aggregate step cannot increase global rank.
+(push)(assert (<= sum1 (- sum0 k)))(assert (> (+ sum1 (ite ep 0 1)) (+ sum0 (ite e 0 1))))(check-sat)(pop)
