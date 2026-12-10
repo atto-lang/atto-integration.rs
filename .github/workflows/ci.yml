@@ -54,6 +54,8 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
       - run: python3 crates/scheduler-sqlite/test_atomic_tracked_snapshot.py
         name: Atomic tracked drain SQLite transaction census
+      - run: python3 crates/scheduler-sqlite/test_drain_permit_serialization.py
+        name: WAL permit and retirement serialization regression
       - run: python3 crates/scheduler-sqlite/test_tracked_drain.py
         name: Distinct-event tracked drain SQL differential
       - run: python3 crates/scheduler-sqlite/test_tracked_drain_repeated.py
