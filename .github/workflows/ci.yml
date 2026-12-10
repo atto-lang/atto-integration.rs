@@ -62,5 +62,7 @@ jobs:
         name: Permit-to-spawn gap and conditional ranking model
       - run: node verification/tracked-drain-split-registration-model.mjs
         name: Split registration compositional ranking model
+      - run: node verification/tracked-drain-generation-ranking.mjs
+        name: Generation invalidation and drain ranking model
       - run: python3 crates/scheduler-sqlite/test_repeated_incarnations.py
         name: Repeated worker incarnation SQL differential
