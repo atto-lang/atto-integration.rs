@@ -21,6 +21,7 @@ jobs:
           python3 crates/scheduler-sqlite/test_tracked_drain_projection.py
           python3 crates/scheduler-sqlite/test_tracked_drain_committed_views.py
           python3 crates/scheduler-sqlite/test_tracked_drain_competing_writers.py
+          python3 crates/scheduler-sqlite/test_tracked_drain_process_exit.py
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
