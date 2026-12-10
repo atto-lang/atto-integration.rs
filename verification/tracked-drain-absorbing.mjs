@@ -43,3 +43,45 @@ function verifyTrackedDrain() {
   return {states:1<<(slots*3),transitions,zeroTransitions,legacyFalse,omission};
 }
 console.log(JSON.stringify(verifyTrackedDrain()));
+
+// Independent graph census; existential progress, not fairness or guaranteed worker exit.
+function verifyDrainProgressAndMutations(){
+ const events=["acquire","renew","register","authorizeLaunch","requestCancel","reapStale","release","cleanup","ack","staleIdentity"];
+ const step=(s,e,m="")=>{
+  switch(e){
+   case "acquire":return m==="acquire-after-drain"?s|1:s;
+   case "renew":case "authorizeLaunch":case "staleIdentity":return s;
+   case "register":return (s&1)&&!(s&6)?s|2:s;
+   case "requestCancel":return s&1?s|4:s;
+   case "reapStale":return s&1?(s&~1)|(m==="lost-reap-debt"?0:4):s;
+   case "release":return m==="stuck-release"?s:s&~1;
+   case "cleanup":return m==="stuck-cleanup"?s:s&~2;
+   case "ack":return m==="stuck-ack"?s:(s&4)&&(!(s&2)||m==="premature-ack")?s&~5:s;
+   default:throw Error("unknown event");
+  }
+ };
+ const require=(b,msg)=>{if(!b)throw Error(msg)};
+ function audit(m=""){
+  const n=512,reverse=Array.from({length:n},()=>[]);let edges=0;
+  for(let s=0;s<n;s++)for(let k=0;k<3;k++)for(const e of events){
+   const shift=k*3,a=(s>>shift)&7,b=step(a,e,m),t=(s&~(7<<shift))|(b<<shift);
+   require(s!==0||t===0,"zero not absorbing");
+   if(e==="reapStale"&&(a&1))require(!(b&1)&&(b&4),"lost reap debt");
+   if(e==="ack"&&(a&2))require(b===a,"early acknowledgement");
+   if(e==="release")require(b===(a&~1),"release failed to settle logical debt");
+   reverse[t].push(s);edges++;
+  }
+  const distance=Array(n).fill(-1),queue=[0];distance[0]=0;
+  for(let i=0;i<queue.length;i++)for(const pred of reverse[queue[i]])if(distance[pred]<0){distance[pred]=distance[queue[i]]+1;queue.push(pred)}
+  require(queue.length===n,"no abstract cleanup path");
+  require(Math.max(...distance)<=9,"cleanup path exceeds bound");
+  return {states:n,edges,reachable:queue.length,maxShortestPath:Math.max(...distance)};
+ }
+ const baseline=audit(),mutants={};
+ for(const m of ["acquire-after-drain","lost-reap-debt","premature-ack","stuck-release","stuck-cleanup","stuck-ack"]){
+  try{audit(m)}catch(e){mutants[m]=String(e.message)}
+  require(Object.hasOwn(mutants,m),"undetected mutation "+m);
+ }
+ return {baseline,mutants};
+}
+console.log(JSON.stringify(verifyDrainProgressAndMutations()));
