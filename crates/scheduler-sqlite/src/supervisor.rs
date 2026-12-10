@@ -114,8 +114,27 @@ impl OwnedWorker {
             return Ok(false);
         }
         let Some(guard) = probe()? else { return Ok(false); };
-        let accepted = scheduler.acknowledge_cancellation(&self.lease)?;
-        self.acknowledged = accepted;
+        // A guarded cleanup observation and cancellation acknowledgement must
+        // either both commit or neither commit. An absent request cannot consume
+        // a registered worker claim. The guard stays held through commit/rollback.
+        let tx = scheduler.db.unchecked_transaction()?;
+        let registry: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='worker_replacement_guard')",
+            [], |r| r.get(0),
+        )?;
+        let l = &self.lease;
+        if registry {
+            tx.execute(include_str!("sql/confirm_worker_cleanup.sql"),
+                params![l.train,l.owner,l.fence,l.generation,l.manifest,l.nonce])?;
+        }
+        let accepted = tx.execute(include_str!("sql/ack_cancellation.sql"),
+            params![l.train,l.owner,l.fence,l.generation,l.manifest,l.nonce])? == 1;
+        if accepted {
+            tx.commit()?;
+            self.acknowledged = true;
+        } else {
+            tx.rollback()?;
+        }
         drop(guard);
         Ok(accepted)
     }
@@ -151,7 +170,9 @@ mod tests {
             ]).unwrap();
             s.enable_cancellation_protocol().unwrap();
             s.enable_expiry_quarantine().unwrap();
+            s.enable_worker_registry().unwrap();
             let lease = s.acquire(1, "worker", 5).unwrap().unwrap();
+            assert!(s.register_worker(&lease).unwrap());
             let child = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact","supervisor::tests::fixture_child","--nocapture"])
                 .env("ATTO_OWNED_CHILD_FIXTURE", mode)
@@ -173,8 +194,10 @@ mod tests {
                 thread::sleep(Duration::from_millis(5));
             }
             assert!(!w.try_acknowledge(&s, || Ok(None::<()>)).unwrap());
+            assert_eq!(s.pending_workers().unwrap(), 1);
             assert!(s.acquire(2, "worker", 2).unwrap().is_none());
             assert!(w.try_acknowledge(&s, || Ok(Some(()))).unwrap());
+            assert_eq!(s.pending_workers().unwrap(), 0);
             assert!(!w.try_acknowledge(&s, || Ok(Some(()))).unwrap());
             assert!(s.acquire(2, "worker", 2).unwrap().is_some());
         }
