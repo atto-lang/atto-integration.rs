@@ -77,6 +77,8 @@ def explore():
                         count_witnesses.add(i)
                         if all(not v for j, v in enumerate(c) if j != i):
                             witnesses.add(i)
+                if counts(state) == (0, 0, 0):
+                    assert c == (0, 0, 0), (state, event, nxt)
                 # With explicit expiry, cleanup and acknowledgement, drain eventually completes.
                 finish = nxt
                 for e in ('expire', 'cleanup0', 'cleanup1', 'ack0', 'ack1'):
