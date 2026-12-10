@@ -60,6 +60,8 @@ jobs:
         name: Distinct-event tracked drain SQL differential
       - run: python3 crates/scheduler-sqlite/test_tracked_drain_repeated.py
         name: Repeated-event tracked drain model and SQL differential
+      - run: python3 crates/scheduler-sqlite/test_tracked_drain_reopen.py
+        name: Tracked drain WAL reopen and rollback differential
       - run: node verification/tracked-drain-permit-model.mjs
         name: Permit-to-spawn gap and conditional ranking model
       - run: node verification/tracked-drain-split-registration-model.mjs
