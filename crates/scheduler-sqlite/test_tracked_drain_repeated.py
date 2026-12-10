@@ -2,7 +2,7 @@
 from collections import deque
 import sys
 
-EVENTS = ('drain', 'expire', 'request0', 'request1', 'cleanup0', 'cleanup1', 'ack0', 'ack1')
+EVENTS = ('drain', 'expire', 'request0', 'request1', 'cleanup0', 'cleanup1', 'ack0', 'ack1', 'cancel0', 'cancel1')
 INITIAL = (False, False, 3, 0, 0, 0)  # drain, expired, running, cleaned, requested, acked
 
 
@@ -23,6 +23,11 @@ def step(state, event):
             accepted = not bool(cleaned & bit)
             if accepted:
                 cleaned |= bit
+        elif event.startswith('cancel'):
+            # Legacy release does not clear the separately journaled worker debt.
+            accepted = bool(running & bit and not expired)
+            if accepted:
+                running &= ~bit
         else:
             accepted = bool(requested & cleaned & bit and not acked & bit)
             if accepted:
@@ -70,7 +75,7 @@ def explore():
                 paths[nxt] = paths[state] + (event,)
                 queue.append(nxt)
     assert count_witnesses == {0, 1, 2}, count_witnesses
-    assert witnesses == {0, 2}, witnesses  # worker-only debt unreachable in this restricted model
+    assert witnesses == {0, 1, 2}, witnesses  # each omitted count permits false quiescence
     return paths, edges
 
 
@@ -99,7 +104,7 @@ def replay_sql(edges):
             elif e == 'expire':
                 db.execute('UPDATE clock SET now=2')
             else:
-                name = {'request': 'request_cancellation', 'cleanup': 'confirm_worker_cleanup', 'ack': 'ack_cancellation'}[e[:-1]]
+                name = {'request': 'request_cancellation', 'cleanup': 'confirm_worker_cleanup', 'ack': 'ack_cancellation', 'cancel': 'cancel'}[e[:-1]]
                 assert execute(db, name, tokens[int(e[-1])]) == accepted, (prefix, event, e)
             assert poll(db) == counts(state), (prefix, event, e, state)
             operations += 1
@@ -112,6 +117,6 @@ def replay_sql(edges):
 
 if __name__ == '__main__':
     paths, edges = explore()
-    print(dict(model_states=len(paths), model_edges=len(edges), count_omission_controls=3, quiescence_omission_controls=2))
+    print(dict(model_states=len(paths), model_edges=len(edges), count_omission_controls=3, quiescence_omission_controls=3))
     if '--model-only' not in sys.argv:
         print(dict(sql_replay_operations=replay_sql(edges)))
