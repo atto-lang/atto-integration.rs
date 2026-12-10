@@ -61,4 +61,5 @@ jobs:
           python3 crates/scheduler-sqlite/test_tracked_drain_fences.py
           python3 crates/scheduler-sqlite/test_tracked_drain_progress.py
           python3 crates/scheduler-sqlite/test_tracked_drain_n.py
+          python3 crates/scheduler-sqlite/test_tracked_drain_parametric.py
           test -z "$(git status --porcelain)"
