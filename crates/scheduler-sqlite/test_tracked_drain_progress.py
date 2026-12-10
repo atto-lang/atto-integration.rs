@@ -1,11 +1,12 @@
-"""Bounded rank proof over the two-worker shutdown model, not runtime liveness."""
+"""Rank proof over the expanded two-worker shutdown model, not runtime liveness."""
 from test_tracked_drain_repeated import EVENTS, counts, explore, step
 
 
 def rank(state):
-    draining, expired, running, cleaned, requested, acked = state
+    draining, expired, invalidated, running, cleaned, requested, acked = state
     assert draining
-    return (int(not expired) + running.bit_count() + 2 - cleaned.bit_count()
+    return (int(not expired) + 2 - invalidated.bit_count()
+            + running.bit_count() + 2 - cleaned.bit_count()
             + (running & ~requested).bit_count()
             + ((running | requested) & ~acked).bit_count())
 
@@ -22,7 +23,6 @@ def main():
         successors = [step(state, event)[0] for event in EVENTS]
         if not done:
             assert any(rank(s) < before for s in successors), state
-            # A repeated drain can stutter forever: no unconditional liveness.
             assert step(state, 'drain')[0] == state
         for nxt in successors:
             assert nxt[0]

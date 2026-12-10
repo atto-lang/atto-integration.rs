@@ -63,3 +63,17 @@ jobs:
           python3 crates/scheduler-sqlite/test_tracked_drain_n.py
           python3 crates/scheduler-sqlite/test_tracked_drain_parametric.py
           test -z "$(git status --porcelain)"
+      - name: Install SMT solver
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+      - name: Check ordered SMT proof and witness results
+        run: |
+          set -eu
+          z3 -smt2 crates/scheduler-sqlite/tracked_drain_parametric.smt2 > "$RUNNER_TEMP/tracked-drain-smt.out"
+          cat "$RUNNER_TEMP/tracked-drain-smt.out"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat > "$RUNNER_TEMP/tracked-drain-smt.expected"
+          diff -u "$RUNNER_TEMP/tracked-drain-smt.expected" "$RUNNER_TEMP/tracked-drain-smt.out"
+          test -z "$(git status --porcelain)"
