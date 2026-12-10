@@ -36,3 +36,6 @@ jobs:
 
       - name: Actual SQL unpermitted registration retirement
         run: python3 crates/scheduler-sqlite/test_unpermitted_worker.py
+
+      - name: Ambiguous launch recovery model
+        run: node verification/tracked-drain-ambiguous-launch-model.mjs
