@@ -218,12 +218,27 @@ impl Scheduler {
         tx.commit()?;
         Ok(running)
     }
+    /// Persist the drain guard and return the complete local debt snapshot in
+    /// one immediate transaction. Missing tracking extensions or query errors
+    /// roll back a newly installed guard and any reaping.
+    /// Does not signal workers or certify external cleanup.
+    pub fn begin_tracked_drain(&mut self) -> Result<TrackedDrainStatus> {
+        self.tracked_drain_snapshot(true)
+    }
+
     /// Reap and report every tracked local debt in one immediate transaction.
     /// Requires drain, cancellation, expiry quarantine, registry and launch gate.
     /// Missing extensions are an error, never an inferred zero count.
     /// Trusted schema and consistent use of registered launchers are prerequisites.
     pub fn poll_tracked_drain(&mut self) -> Result<TrackedDrainStatus> {
+        self.tracked_drain_snapshot(false)
+    }
+
+    fn tracked_drain_snapshot(&mut self, begin: bool) -> Result<TrackedDrainStatus> {
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if begin {
+            tx.execute_batch(include_str!("sql/drain.sql"))?;
+        }
         let enabled: bool = tx.query_row(
             "SELECT count(*)=5 FROM sqlite_schema WHERE type='trigger' AND name IN ('scheduler_drain_guard','cancel_quarantine','quarantine_stale_release','worker_replacement_guard','worker_launch_intent_guard')",
             [], |r| r.get(0),
@@ -713,6 +728,35 @@ mod tests {
         assert!(s.acknowledge_cancellation(&second).unwrap());
         assert!(!s.authorize_worker_launch(&second).unwrap());
     }
+    #[test]
+    fn begin_tracked_drain_is_atomic_and_idempotent() {
+        let mut s = Scheduler::create(":memory:", &[
+            Candidate { id: 1, repository: 1, manifest: [1;32], parents: vec![] },
+            Candidate { id: 2, repository: 2, manifest: [2;32], parents: vec![] },
+        ]).unwrap();
+        let a = s.acquire(1, "worker-a", 2).unwrap().unwrap();
+        assert!(s.begin_tracked_drain().is_err());
+        assert!(!s.is_draining().unwrap());
+        s.enable_cancellation_protocol().unwrap();
+        s.enable_expiry_quarantine().unwrap();
+        s.enable_worker_registry().unwrap();
+        s.enable_worker_launch_gate().unwrap();
+        assert!(s.register_worker(&a).unwrap());
+        assert!(s.authorize_worker_launch(&a).unwrap());
+        let first = s.begin_tracked_drain().unwrap();
+        assert_eq!(first, TrackedDrainStatus { running_leases: 1, pending_workers: 1, pending_cancellations: 0 });
+        assert_eq!(first, s.begin_tracked_drain().unwrap());
+        assert_eq!(first, s.poll_tracked_drain().unwrap());
+        assert!(s.acquire(2, "worker-b", 2).unwrap().is_none());
+        assert!(s.tick(2).unwrap());
+        let expired = s.poll_tracked_drain().unwrap();
+        assert_eq!(expired, TrackedDrainStatus { running_leases: 0, pending_workers: 1, pending_cancellations: 1 });
+        assert!(!expired.locally_quiescent());
+        assert!(s.confirm_worker_cleanup(&a).unwrap());
+        assert!(s.acknowledge_cancellation(&a).unwrap());
+        assert!(s.begin_tracked_drain().unwrap().locally_quiescent());
+    }
+
     #[test]
     fn tracked_drain_does_not_confuse_lease_expiry_with_worker_cleanup() {
         let mut s = Scheduler::create(":memory:", &[
