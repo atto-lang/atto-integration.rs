@@ -256,6 +256,31 @@ impl Scheduler {
         tx.commit()?;
         Ok(())
     }
+    /// Install the optional launch gate on a trusted database with the worker registry.
+    /// Existing claims cannot establish whether a worker already launched; enable only
+    /// with a quiescent, independently reconciled registry before using gated launchers.
+    pub fn enable_worker_launch_gate(&mut self) -> Result<()> {
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let registry: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='worker_replacement_guard')", [], |r| r.get(0))?;
+        if !registry {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let pending: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM pending_worker)", [], |r| r.get(0))?;
+        if pending {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        tx.execute_batch(include_str!("sql/worker_launch_gate.sql"))?;
+        tx.commit()?;
+        Ok(())
+    }
+    /// Single-use durable authorization for a trusted launcher. Invoke after registration
+    /// and immediately before attempting spawn. A successful return is not proof of
+    /// spawn; a crash or ambiguous launch must retain the claim until reconciliation.
+    /// This cannot atomically couple a SQLite commit to an external process launch.
+    pub fn authorize_worker_launch(&self, lease: &Lease) -> Result<bool> {
+        Ok(self.db.execute(include_str!("sql/authorize_worker_launch.sql"),
+            params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce])? == 1)
+    }
     /// Reserve an exact active lease BEFORE launching its worker. A successful
     /// registration is single-use; a failed or uncertain launch needs reconciliation.
     pub fn register_worker(&self, lease: &Lease) -> Result<bool> {
@@ -616,6 +641,37 @@ mod tests {
         assert!(s.acquire(2, "worker", 2).unwrap().is_none());
         assert!(s.acknowledge_cancellation(&lease).unwrap());
         assert!(s.acquire(2, "worker", 2).unwrap().is_some());
+    }
+    #[test]
+    fn gated_launch_is_single_use_and_fenced_by_cancellation() {
+        let mut s = Scheduler::create(":memory:", &[
+            Candidate { id: 1, repository: 1, manifest: [1;32], parents: vec![] },
+            Candidate { id: 2, repository: 2, manifest: [2;32], parents: vec![] },
+        ]).unwrap();
+        assert!(s.enable_worker_launch_gate().is_err());
+        s.enable_cancellation_protocol().unwrap();
+        s.enable_expiry_quarantine().unwrap();
+        s.enable_worker_registry().unwrap();
+        let first = s.acquire(1, "worker", 3).unwrap().unwrap();
+        assert!(s.register_worker(&first).unwrap());
+        assert!(s.enable_worker_launch_gate().is_err());
+        assert!(s.confirm_worker_cleanup(&first).unwrap());
+        s.enable_worker_launch_gate().unwrap();
+        assert!(!s.authorize_worker_launch(&first).unwrap());
+        s.settle_fixture(&first, FixtureVerdict::Pass).unwrap();
+        let second = s.acquire(2, "worker", 3).unwrap().unwrap();
+        assert!(!s.authorize_worker_launch(&second).unwrap());
+        assert!(s.register_worker(&second).unwrap());
+        let mut wrong = second.clone();
+        wrong.nonce = vec![7;32];
+        assert!(!s.authorize_worker_launch(&wrong).unwrap());
+        assert!(s.authorize_worker_launch(&second).unwrap());
+        assert!(!s.authorize_worker_launch(&second).unwrap());
+        assert!(s.request_cancellation(&second).unwrap());
+        assert!(!s.authorize_worker_launch(&second).unwrap());
+        assert!(s.confirm_worker_cleanup(&second).unwrap());
+        assert!(s.acknowledge_cancellation(&second).unwrap());
+        assert!(!s.authorize_worker_launch(&second).unwrap());
     }
     #[test] fn stale_and_replay_rejected() {
         let mut s=Scheduler::create(":memory:",&[Candidate{id:1,repository:1,manifest:[1;32],parents:vec![]}]).unwrap();
