@@ -64,6 +64,8 @@ jobs:
         name: Repeated-event tracked drain model and SQL differential
       - run: python3 crates/scheduler-sqlite/test_tracked_drain_reopen.py
         name: Tracked drain WAL reopen and rollback differential
+      - run: python3 crates/scheduler-sqlite/test_tracked_drain_crash.py
+        name: Tracked drain abrupt writer exit before and after commit
       - run: node verification/tracked-drain-permit-model.mjs
         name: Permit-to-spawn gap and conditional ranking model
       - run: node verification/tracked-drain-split-registration-model.mjs
