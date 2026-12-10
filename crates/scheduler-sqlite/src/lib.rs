@@ -158,6 +158,14 @@ impl Scheduler {
                 return Ok(None);
             }
         }
+        let registry: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='worker_replacement_guard')", [], |r| r.get(0))?;
+        if registry {
+            let blocked: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM pending_worker w JOIN train t ON t.repo=w.repo WHERE t.id=?)", [train], |r| r.get(0))?;
+            if blocked {
+                tx.commit()?;
+                return Ok(None);
+            }
+        }
         let lease = tx.query_row(ACQUIRE, params![train,owner,ttl], |r| Ok(Lease { train, owner: owner.into(), fence:r.get(0)?, generation:r.get(1)?, manifest:r.get(2)?, nonce:r.get(3)? })).optional()?;
         tx.commit()?;
         Ok(lease)
@@ -235,6 +243,35 @@ impl Scheduler {
     pub fn acknowledge_cancellation(&self, lease: &Lease) -> Result<bool> {
         Ok(self.db.execute(include_str!("sql/ack_cancellation.sql"),
             params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce])? == 1)
+    }
+    /// Install the optional pre-launch registry on a trusted database with both
+    /// cancellation extensions enabled. Existing unregistered workers are not covered.
+    pub fn enable_worker_registry(&mut self) -> Result<()> {
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let enabled: bool = tx.query_row("SELECT count(*)=2 FROM sqlite_schema WHERE type='trigger' AND name IN ('cancel_quarantine','quarantine_stale_release')", [], |r| r.get(0))?;
+        if !enabled {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        tx.execute_batch(include_str!("sql/worker_registry.sql"))?;
+        tx.commit()?;
+        Ok(())
+    }
+    /// Reserve an exact active lease BEFORE launching its worker. A successful
+    /// registration is single-use; a failed or uncertain launch needs reconciliation.
+    pub fn register_worker(&self, lease: &Lease) -> Result<bool> {
+        Ok(self.db.execute(include_str!("sql/register_worker.sql"),
+            params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce])? == 1)
+    }
+    /// Trusted caller: record confirmed exit and cleanup (or proof no launch occurred).
+    /// Must not be used merely because a lease expired or a supervisor disappeared.
+    /// Once recorded, never launch another worker using that lease.
+    pub fn confirm_worker_cleanup(&self, lease: &Lease) -> Result<bool> {
+        Ok(self.db.execute(include_str!("sql/confirm_worker_cleanup.sql"),
+            params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce])? == 1)
+    }
+    /// Local durable unresolved claims, not an OS process count.
+    pub fn pending_workers(&self) -> Result<i64> {
+        self.db.query_row("SELECT count(*) FROM pending_worker", [], |r| r.get(0))
     }
     /// Outstanding cleanup acknowledgements; zero is not proof of process exit.
     pub fn pending_cancellations(&self) -> Result<i64> {
@@ -553,6 +590,31 @@ mod tests {
         assert!(s.settle_fixture(&lease, FixtureVerdict::Pass).is_err());
         assert!(s.acknowledge_cancellation(&lease).unwrap());
         assert!(!s.acknowledge_cancellation(&lease).unwrap());
+        assert!(s.acquire(2, "worker", 2).unwrap().is_some());
+    }
+    #[test]
+    fn registered_worker_blocks_receipts_and_replacement_until_cleanup() {
+        let mut s = Scheduler::create(":memory:", &[
+            Candidate { id: 1, repository: 1, manifest: [1;32], parents: vec![] },
+            Candidate { id: 2, repository: 1, manifest: [2;32], parents: vec![] },
+        ]).unwrap();
+        assert!(s.enable_worker_registry().is_err());
+        s.enable_cancellation_protocol().unwrap();
+        s.enable_expiry_quarantine().unwrap();
+        s.enable_worker_registry().unwrap();
+        let lease = s.acquire(1, "worker", 2).unwrap().unwrap();
+        assert!(s.register_worker(&lease).unwrap());
+        assert!(!s.register_worker(&lease).unwrap());
+        assert!(s.settle_fixture(&lease, FixtureVerdict::Pass).is_err());
+        assert!(s.request_cancellation(&lease).unwrap());
+        assert!(s.acknowledge_cancellation(&lease).is_err());
+        assert!(s.tick(2).unwrap());
+        assert!(s.acquire(2, "worker", 2).unwrap().is_none());
+        assert_eq!(s.pending_workers().unwrap(), 1);
+        assert!(s.confirm_worker_cleanup(&lease).unwrap());
+        assert!(!s.confirm_worker_cleanup(&lease).unwrap());
+        assert!(s.acquire(2, "worker", 2).unwrap().is_none());
+        assert!(s.acknowledge_cancellation(&lease).unwrap());
         assert!(s.acquire(2, "worker", 2).unwrap().is_some());
     }
     #[test] fn stale_and_replay_rejected() {
