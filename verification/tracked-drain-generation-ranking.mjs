@@ -19,6 +19,7 @@ function next(w,mutant=''){
   add('drain',{d:true});
   if(w.r&&!w.c&&(!w.s||mutant==='stale-register')&&w.p==='U')add('register',{p:'C'});
   if((!w.d||mutant==='late-authorize')&&w.r&&!w.c&&!w.s&&w.p==='C')add('authorize',{p:'A'});
+  if(w.d&&(w.p==='C'||(mutant==='abandon-permitted'&&['A','L','E'].includes(w.p))))add('abandon',{p:'F'});
   if(w.p==='C'||w.p==='A')add('no-spawn',{p:'E'});
   if(w.p==='A')add('spawn',{p:'L'});
   if(w.p==='L')add('exit',{p:'E'});
@@ -30,8 +31,8 @@ function next(w,mutant=''){
   return out;
 }
 const states=[init],seen=new Set([key(init)]);
-let edges=0,drained=0,progress=0,stutters=0,zero=0,stale=0,late=0;
-const controls={staleRegister:0,lateAuthorize:0,omitReap:0};
+let edges=0,drained=0,progress=0,stutters=0,zero=0,stale=0,late=0,abandon=0;
+const controls={staleRegister:0,lateAuthorize:0,omitReap:0,abandonPermitted:0};
 for(let i=0;i<states.length;i++){
   const w=states[i];
   assert(!w.d||!w.s||!w.r);
@@ -39,6 +40,7 @@ for(let i=0;i<states.length;i++){
   for(const [n,v] of next(w)){
     edges++;
     if(!seen.has(key(v))){seen.add(key(v));states.push(v);}
+    if(n==='abandon'){assert(w.d&&w.p==='C'&&v.p==='F'&&w.r===v.r&&w.c===v.c);abandon++;}
     if(w.d){
       assert(v.d);
       assert(rank(v)<=rank(w));
@@ -54,9 +56,10 @@ for(let i=0;i<states.length;i++){
   if(w.s&&next(w,'stale-register').some(([n])=>n==='register'))controls.staleRegister++;
   if(w.d&&next(w,'late-authorize').some(([n])=>n==='authorize'))controls.lateAuthorize++;
   if(next(w,'omit-reap').some(([,v])=>v.d&&v.s&&v.r))controls.omitReap++;
+  if(w.p!=='C'&&next(w,'abandon-permitted').some(([n])=>n==='abandon'))controls.abandonPermitted++;
 }
 assert(Object.values(controls).every(n=>n>0));
-assert(late>0&&stale>0&&stutters>0);
+assert(late>0&&stale>0&&stutters>0&&abandon>0);
 const local=states.filter(w=>w.d);
 let pairs=0,localEdges=0,globalExpiry=0,terminalPairs=0;
 for(const a of local)for(const b of local){
@@ -71,4 +74,4 @@ for(const a of local)for(const b of local){
   const bv=next(b).find(([n])=>n==='invalidate')[1];
   assert(rank(av)+rank(bv)<=total);globalExpiry++;
 }
-console.log(JSON.stringify({states:states.length,edges,drained,progress,stutters,zero,stale,late,controls,pairs,localEdges,globalExpiry,terminalPairs}));
+console.log(JSON.stringify({states:states.length,edges,drained,progress,stutters,zero,stale,late,abandon,controls,pairs,localEdges,globalExpiry,terminalPairs}));
