@@ -64,3 +64,37 @@ for(let j=0;j<todo.length;j++){
 }
 for(const n of ['leaseOnly','omitWorker','omitCancellation','omitRunning','lateSpawn']) assert(witnesses[n],n);
 console.log(JSON.stringify({states:seen.size,edges,drained,quiescent,witnesses},null,2));
+
+// Strict ranking for the drained subgraph. This excludes stuttering and
+// assumes external spawn resolution, child exit and trusted cleanup can occur.
+// No wall-clock bound or unconditional real-process liveness is claimed.
+function rank(s) {
+  return s.workers.reduce((sum,w) => sum
+    + (w.running ? (w.pending ? 2 : 3) : (w.pending ? 1 : 0))
+    + (w.phase >= 1 && w.phase <= 3 ? 4-w.phase : 0), 0);
+}
+let rankedEdges=0, maxRank=0, deadlocks=0;
+const mutantDeadlocks={exit:0,cleanup:0,launchResolution:0};
+for (const [s] of todo) {
+  if (!s.drain) continue;
+  const r=rank(s);
+  maxRank=Math.max(maxRank,r);
+  const q=counts(s).every(x=>x===0);
+  const next=transitions(s);
+  assert((r===0)===q);
+  assert((next.length===0)===q);
+  if (!q && next.length===0) deadlocks++;
+  for (const [,t] of next) {
+    assert(t.drain);
+    assert(rank(t)<r);
+    rankedEdges++;
+  }
+  if (!q) {
+    if (!next.some(([n])=>!n.startsWith('exit:'))) mutantDeadlocks.exit++;
+    if (!next.some(([n])=>!n.startsWith('cleanup:'))) mutantDeadlocks.cleanup++;
+    if (!next.some(([n])=>!n.startsWith('spawn:')&&!n.startsWith('definite-no-spawn:'))) mutantDeadlocks.launchResolution++;
+  }
+}
+assert(deadlocks===0);
+assert(Object.values(mutantDeadlocks).every(x=>x>0));
+console.log(JSON.stringify({rankedEdges,maxRank,deadlocks,mutantDeadlocks},null,2));
