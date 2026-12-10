@@ -33,3 +33,6 @@ jobs:
 
       - name: Actual SQL repeated-incarnation drain regression
         run: python3 crates/scheduler-sqlite/test_drain_incarnations.py
+
+      - name: Actual SQL unpermitted registration retirement
+        run: python3 crates/scheduler-sqlite/test_unpermitted_worker.py
