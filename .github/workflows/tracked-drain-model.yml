@@ -4,6 +4,7 @@ on:
     paths:
       - 'verification/tracked-drain-*-model.mjs'
       - '.github/workflows/tracked-drain-model.yml'
+      - 'crates/scheduler-sqlite/**'
   push:
     branches:
       - 'audit/tracked-drain-permit-model-20261209'
@@ -26,3 +27,6 @@ jobs:
         run: node verification/tracked-drain-permit-model.mjs
       - name: Compositional split-registration model
         run: node verification/tracked-drain-split-registration-model.mjs
+
+      - name: Actual SQL post-drain split registration
+        run: python3 crates/scheduler-sqlite/test_post_drain_registration.py
