@@ -23,6 +23,11 @@ jobs:
         name: Clippy
       - run: cargo test --workspace
         name: Tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node formal/tracked-drain-three-worker.mjs
+        name: Three-worker tracked drain finite-state model
       - run: python3 crates/scheduler-sqlite/test_tracked_drain.py
         name: Distinct-event tracked drain SQL differential
       - run: python3 crates/scheduler-sqlite/test_tracked_drain_repeated.py
