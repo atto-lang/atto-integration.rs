@@ -42,6 +42,8 @@ struct QualificationEvidence {
 #[derive(Debug, Deserialize)]
 struct WorkflowRun {
     id: u64,
+    run_attempt: u32,
+    latest_observed_attempt: u32,
     name: String,
     created_at: String,
     url: String,
@@ -54,6 +56,8 @@ struct WorkflowRun {
 #[derive(Debug, Deserialize)]
 struct JobEvidence {
     id: u64,
+    run_id: u64,
+    run_attempt: u32,
     name: String,
     status: String,
     conclusion: Option<String>,
@@ -298,7 +302,7 @@ fn validate(
             ));
         }
     }
-    if evidence.schema_version != 1 {
+    if evidence.schema_version != 2 {
         reasons.push("UNSUPPORTED_QUALIFICATION_EVIDENCE_SCHEMA".into());
     }
     if evidence.candidate_commit_sha != candidate.candidate_commit_sha {
@@ -313,6 +317,18 @@ fn validate(
 
     if !unique_receipts(&evidence.workflow_runs, |x| x.id, |x| x.created_at.as_str()) {
         reasons.push("INVALID_OR_DUPLICATE_WORKFLOW_ID_OR_TIMESTAMP".into());
+    }
+    // A trusted collector must supply the current provider attempt and its jobs.
+    // These structural checks do not authenticate the collector or prove freshness.
+    for run in &evidence.workflow_runs {
+        if run.run_attempt == 0 || run.run_attempt != run.latest_observed_attempt {
+            reasons.push(format!("WORKFLOW_ATTEMPT_NOT_CURRENT:{}", run.id));
+        }
+        if !run.jobs.iter().all(|job| {
+            job.run_id == run.id && job.run_attempt == run.run_attempt
+        }) {
+            reasons.push(format!("JOB_WORKFLOW_ATTEMPT_MISMATCH:{}", run.id));
+        }
     }
     let mut all_job_ids = BTreeSet::new();
     if !evidence
@@ -590,6 +606,8 @@ mod tests {
     fn workflow(id: u64, sha: &str, status: &str, conclusion: Option<&str>) -> WorkflowRun {
         WorkflowRun {
             id,
+            run_attempt: 1,
+            latest_observed_attempt: 1,
             name: "CI".into(),
             created_at: format!("2026-12-06T00:00:{id:02}Z"),
             url: format!("https://github.com/atto-lang/test/actions/runs/{id}"),
@@ -599,6 +617,8 @@ mod tests {
             executed_steps: 3,
             jobs: vec![JobEvidence {
                 id: id * 10 + 9,
+                run_id: id,
+                run_attempt: 1,
                 name: "tests".into(),
                 status: "completed".into(),
                 conclusion: Some("success".into()),
@@ -635,7 +655,7 @@ mod tests {
     }
     fn evidence() -> QualificationEvidence {
         QualificationEvidence {
-            schema_version: 1,
+            schema_version: 2,
             candidate_commit_sha: "c".repeat(40),
             candidate_tree_sha: "d".repeat(40),
             manifest_sha256: "a".repeat(64),
@@ -813,6 +833,8 @@ mod tests {
         let mut e = evidence();
         e.workflow_runs[0].jobs.push(JobEvidence {
             id: 19,
+            run_id: 1,
+            run_attempt: 1,
             name: "other".into(),
             status: "completed".into(),
             conclusion: Some("success".into()),
@@ -980,6 +1002,8 @@ mod tests {
                                 run.jobs[0].steps = test_steps(first_steps);
                                 run.jobs.push(JobEvidence {
                                     id: if replay { 19 } else { 20 },
+                                    run_id: 1,
+                                    run_attempt: 1,
                                     name: names[second].into(),
                                     status: "completed".into(),
                                     conclusion: Some("success".into()),
@@ -1033,6 +1057,31 @@ mod tests {
         e.workflow_runs[0].jobs[0].executed_steps = 2;
         e.workflow_runs[0].executed_steps = 2;
         assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Qualified);
+    }
+
+    #[test]
+    fn workflow_attempt_and_job_identity_are_bound() {
+        let mut e = evidence();
+        e.workflow_runs[0].latest_observed_attempt = 2;
+        let report = validate(&candidate(), &e, &policy());
+        assert_eq!(report.status, QualificationStatus::Blocked);
+        assert!(report.reasons.iter().any(|r| r == "WORKFLOW_ATTEMPT_NOT_CURRENT:1"));
+        e.workflow_runs[0].run_attempt = 2;
+        let report = validate(&candidate(), &e, &policy());
+        assert_eq!(report.status, QualificationStatus::Blocked);
+        assert!(report.reasons.iter().any(|r| r == "JOB_WORKFLOW_ATTEMPT_MISMATCH:1"));
+        e.workflow_runs[0].jobs[0].run_attempt = 2;
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Qualified);
+        e.workflow_runs[0].jobs[0].run_id = 2;
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        let mut e = evidence();
+        e.workflow_runs[0].run_attempt = 0;
+        e.workflow_runs[0].latest_observed_attempt = 0;
+        e.workflow_runs[0].jobs[0].run_attempt = 0;
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        let mut e = evidence();
+        e.schema_version = 1;
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
     }
 
     #[test]

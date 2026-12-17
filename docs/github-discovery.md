@@ -8,7 +8,7 @@ The `github-discovery` crate adds `atto-github-discover`, a read-only GitHub RES
 GITHUB_TOKEN="$GITHUB_TOKEN" cargo run -p github-discovery -- discovery/config.json discovery/snapshot.json
 ```
 
-The config lists repositories and the per-repository PR cap. The client captures open PR metadata, full base/head SHAs, changed paths, typed repository-qualified dependencies, latest per-reviewer approval state, and workflow-run summaries including job conclusions and counts of completed non-skipped steps. It follows API pagination for PRs, changed files, and workflow runs.
+The config lists repositories and the per-repository PR cap. The client captures open PR metadata, full base/head SHAs, changed paths, typed repository-qualified dependencies, latest per-reviewer approval state, and workflow-run summaries including job conclusions and counts of completed successful steps. It follows API pagination for PRs, changed files, and workflow runs.
 
 ## Assessment semantics
 
@@ -24,3 +24,7 @@ The config lists repositories and the per-repository PR cap. The client captures
 **There is intentionally no PASS or merge-ready state in this discovery client.** A green workflow summary alone does not prove nonzero jobs or steps, completeness of required checks, negative-control coverage, required reviews, or semantic compatibility. The evidence-ledger gate remains authoritative. The client performs GET requests only and never creates branches, comments, reviews, merges, or ref updates.
 
 Dependencies are extracted only from explicit lines containing phrases such as `Stacked on #N`, `Depends on #N`, `Depends upon #N`, `Requires PR #N`, or `Parent PR #N`. This is advisory metadata; cross-repository dependency identifiers need a later typed manifest.
+
+## Attempt-bound collection
+
+The collector reads the run detail before and after fetching all pages from `/actions/runs/{run_id}/attempts/{attempt}/jobs`. A changed run observation, duplicate identity, missing required array or count, inconsistent count, or exhausted pagination cap aborts collection. Each job must match run ID, attempt and head; steps retain names, numbers, status and conclusion. Discovery snapshot schema remains 1 but the planner now requires attempt fields (older snapshots with workflows must be regenerated). Only successful completed steps are counted. This does not prove that pagination was an atomic provider snapshot or that separate runs could not appear after listing; it is not an authenticated promotion authorization, nor a complete staging-candidate qualification evidence emitter. The qualification schema 2 must be assembled separately from the candidate's own observations, negative controls and policy. No writes to GitHub are performed by the collector.
