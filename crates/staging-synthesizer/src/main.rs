@@ -48,6 +48,8 @@ struct DependencyIdentity {
 #[derive(Debug, Deserialize)]
 struct WorkflowSnapshot {
     id: u64,
+    run_attempt: u32,
+    latest_observed_attempt: u32,
     name: String,
     status: String,
     conclusion: Option<String>,
@@ -58,6 +60,8 @@ struct WorkflowSnapshot {
 }
 #[derive(Debug, Deserialize)]
 struct JobSnapshot {
+    run_id: u64,
+    run_attempt: u32,
     status: String,
     conclusion: Option<String>,
     executed_steps: u32,
@@ -167,12 +171,17 @@ fn qualification_reasons(pr: &PullSnapshot, policy: &Policy) -> Vec<String> {
             .max_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
         let passed = latest
             .map(|r| {
-                r.status == "completed"
+                r.id > 0
+                    && r.run_attempt > 0
+                    && r.run_attempt == r.latest_observed_attempt
+                    && r.status == "completed"
                     && r.conclusion.as_deref() == Some("success")
                     && r.executed_steps > 0
                     && !r.jobs.is_empty()
                     && r.jobs.iter().all(|j| {
-                        j.status == "completed"
+                        j.run_id == r.id
+                            && j.run_attempt == r.run_attempt
+                            && j.status == "completed"
                             && j.conclusion.as_deref() == Some("success")
                             && j.executed_steps > 0
                     })
@@ -399,12 +408,16 @@ mod tests {
     fn workflow(sha: &str) -> WorkflowSnapshot {
         WorkflowSnapshot {
             id: 1,
+            run_attempt: 1,
+            latest_observed_attempt: 1,
             name: "ci".into(),
             status: "completed".into(),
             conclusion: Some("success".into()),
             head_sha: sha.into(),
             created_at: "2026-12-06T00:00:00Z".into(),
             jobs: vec![JobSnapshot {
+                run_id: 1,
+                run_attempt: 1,
                 status: "completed".into(),
                 conclusion: Some("success".into()),
                 executed_steps: 3,
@@ -470,10 +483,23 @@ mod tests {
         assert_eq!(m.manifest_sha256.len(), 64);
     }
     #[test]
+    fn stale_attempt_and_foreign_jobs_block_planning() {
+        let mut p = candidate(1, &"b".repeat(40), vec!["src/a.rs"]);
+        p.workflow_runs[0].latest_observed_attempt = 2;
+        assert!(!qualification_reasons(&p, &policy()).is_empty());
+        p.workflow_runs[0].run_attempt = 2;
+        assert!(!qualification_reasons(&p, &policy()).is_empty());
+        p.workflow_runs[0].jobs[0].run_attempt = 2;
+        assert!(qualification_reasons(&p, &policy()).is_empty());
+        p.workflow_runs[0].jobs[0].run_id = 99;
+        assert!(!qualification_reasons(&p, &policy()).is_empty());
+    }
+    #[test]
     fn newer_failed_run_overrides_older_success() {
         let mut p = candidate(1, &"b".repeat(40), vec!["src/a.rs"]);
         let mut newer = workflow(&"b".repeat(40));
         newer.id = 2;
+        newer.jobs[0].run_id = 2;
         newer.created_at = "2026-12-07T00:00:00Z".into();
         newer.conclusion = Some("failure".into());
         p.workflow_runs.push(newer);

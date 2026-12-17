@@ -60,6 +60,8 @@ struct DependencyIdentity {
 #[derive(Debug, Serialize)]
 struct WorkflowSnapshot {
     id: u64,
+    run_attempt: u32,
+    latest_observed_attempt: u32,
     name: String,
     event: String,
     status: String,
@@ -73,10 +75,20 @@ struct WorkflowSnapshot {
 #[derive(Debug, Serialize)]
 struct JobSnapshot {
     id: u64,
+    run_id: u64,
+    run_attempt: u32,
     name: String,
     status: String,
     conclusion: Option<String>,
     executed_steps: u32,
+    steps: Vec<StepSnapshot>,
+}
+#[derive(Debug, Serialize)]
+struct StepSnapshot {
+    number: u32,
+    name: String,
+    status: String,
+    conclusion: Option<String>,
 }
 
 #[derive(Clone)]
@@ -103,7 +115,10 @@ impl Github {
             format!("Bearer {token}").parse::<header::HeaderValue>()?,
         );
         Ok(Self {
-            client: Client::builder().default_headers(headers).build()?,
+            client: Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(30))
+                .default_headers(headers).build()?,
         })
     }
 
@@ -123,6 +138,7 @@ impl Github {
         object_key: Option<&str>,
     ) -> Result<Vec<Value>, Box<dyn Error>> {
         let mut output = Vec::new();
+        let mut expected_total = None;
         for page in 1..=10 {
             let separator = if base.contains('?') { "&" } else { "?" };
             let url = format!("{base}{separator}per_page={PER_PAGE}&page={page}");
@@ -132,19 +148,34 @@ impl Github {
                     .get(key)
                     .and_then(Value::as_array)
                     .cloned()
-                    .unwrap_or_default(),
+                    .ok_or("GitHub API response missing required array")?,
                 None => value
                     .as_array()
                     .cloned()
                     .ok_or("GitHub API response was not an array")?,
             };
+            if object_key.is_some() {
+                let total = value["total_count"].as_u64().ok_or("missing total_count")?;
+                if total >= (PER_PAGE * 10) as u64 {
+                    return Err("Actions inventory reaches provider pagination bound".into());
+                }
+                if expected_total.replace(total).is_some_and(|prior| prior != total) {
+                    return Err("Actions inventory changed during pagination".into());
+                }
+            }
             let count = items.len();
+            if count > PER_PAGE {
+                return Err("oversized API page".into());
+            }
             output.extend(items);
             if count < PER_PAGE {
-                break;
+                if expected_total.is_some_and(|total| total != output.len() as u64) {
+                    return Err("incomplete Actions inventory".into());
+                }
+                return Ok(output);
             }
         }
-        Ok(output)
+        Err("GitHub pagination cap reached; refusing partial inventory".into())
     }
 
     async fn discover_repo(
@@ -175,38 +206,45 @@ impl Github {
             );
             let raw_runs = self.array_pages(&runs_url, Some("workflow_runs")).await?;
             let mut workflow_runs = Vec::new();
-            for run in &raw_runs {
-                let run_id = run["id"].as_u64().unwrap_or_default();
-                let jobs_url = format!("{API}/repos/{encoded}/actions/runs/{run_id}/jobs");
+            let mut seen_runs = std::collections::BTreeSet::new();
+            for listed in &raw_runs {
+                let run_id = positive_id(listed, "id")?;
+                if !seen_runs.insert(run_id) {
+                    return Err("duplicate workflow run during pagination".into());
+                }
+                let run_url = format!("{API}/repos/{encoded}/actions/runs/{run_id}");
+                let run: Value = self.get(&run_url).await?.json().await?;
+                let attempt = positive_attempt(&run)?;
+                if !same_run_observation(listed, &run) || run["head_sha"].as_str() != Some(head_sha.as_str()) {
+                    return Err("workflow changed since listing or wrong head".into());
+                }
+                let jobs_url = format!("{run_url}/attempts/{attempt}/jobs");
                 let raw_jobs = self.array_pages(&jobs_url, Some("jobs")).await?;
                 let mut jobs = Vec::new();
+                let mut seen_jobs = std::collections::BTreeSet::new();
                 let mut total_executed_steps = 0u32;
                 for job in &raw_jobs {
-                    let job_id = job["id"].as_u64().unwrap_or_default();
-                    let steps = job["steps"].as_array().cloned().unwrap_or_default();
-                    let executed_steps = steps
-                        .iter()
-                        .filter(|step| {
-                            step["status"].as_str() == Some("completed")
-                                && step["conclusion"].as_str() != Some("skipped")
-                        })
-                        .count() as u32;
-                    total_executed_steps += executed_steps;
-                    jobs.push(JobSnapshot {
-                        id: job_id,
-                        name: job["name"].as_str().unwrap_or_default().to_owned(),
-                        status: job["status"].as_str().unwrap_or("unknown").to_owned(),
-                        conclusion: job["conclusion"].as_str().map(str::to_owned),
-                        executed_steps,
-                    });
+                    let parsed = parse_job(job, run_id, attempt, &head_sha)?;
+                    if !seen_jobs.insert(parsed.id) {
+                        return Err("duplicate job during pagination".into());
+                    }
+                    total_executed_steps = total_executed_steps.checked_add(parsed.executed_steps)
+                        .ok_or("step count overflow")?;
+                    jobs.push(parsed);
+                }
+                let refreshed: Value = self.get(&run_url).await?.json().await?;
+                if !same_run_observation(&run, &refreshed) {
+                    return Err("workflow changed during job collection".into());
                 }
                 workflow_runs.push(WorkflowSnapshot {
                     id: run_id,
+                    run_attempt: attempt,
+                    latest_observed_attempt: positive_attempt(&refreshed)?,
                     name: run["name"].as_str().unwrap_or_default().to_owned(),
                     event: run["event"].as_str().unwrap_or_default().to_owned(),
                     status: run["status"].as_str().unwrap_or("unknown").to_owned(),
                     conclusion: run["conclusion"].as_str().map(str::to_owned),
-                    head_sha: run["head_sha"].as_str().unwrap_or_default().to_owned(),
+                    head_sha: head_sha.clone(),
                     url: run["html_url"].as_str().unwrap_or_default().to_owned(),
                     created_at: run["created_at"].as_str().unwrap_or_default().to_owned(),
                     jobs,
@@ -293,6 +331,51 @@ impl Github {
             truncated,
         })
     }
+}
+
+fn positive_id(value: &Value, field: &str) -> Result<u64, Box<dyn Error>> {
+    Ok(value[field].as_u64().filter(|n| *n > 0).ok_or("missing or invalid provider ID")?)
+}
+fn positive_attempt(value: &Value) -> Result<u32, Box<dyn Error>> {
+    let attempt = u32::try_from(positive_id(value, "run_attempt")?)?;
+    Ok(attempt)
+}
+fn same_run_observation(a: &Value, b: &Value) -> bool {
+    ["id", "run_attempt", "head_sha", "status", "conclusion", "updated_at", "name", "event", "created_at"]
+        .iter().all(|key| a.get(*key).is_some() && a.get(*key) == b.get(*key))
+}
+fn parse_job(job: &Value, run_id: u64, attempt: u32, head: &str) -> Result<JobSnapshot, Box<dyn Error>> {
+    if positive_id(job, "run_id")? != run_id || positive_attempt(job)? != attempt
+        || job["head_sha"].as_str() != Some(head) {
+        return Err("job belongs to another run, attempt or head".into());
+    }
+    let raw = match job.get("steps") {
+        Some(Value::Array(items)) => items.as_slice(),
+        // A non-completed job may have no steps yet; never qualifies.
+        None | Some(Value::Null) if job["status"].as_str() != Some("completed") => &[],
+        _ => return Err("completed job missing step inventory".into()),
+    };
+    let mut steps = Vec::new();
+    let mut numbers = std::collections::BTreeSet::new();
+    let mut executed_steps = 0u32;
+    for step in raw {
+        let number = u32::try_from(positive_id(step, "number")?)?;
+        if !numbers.insert(number) { return Err("duplicate step number".into()); }
+        let name = step["name"].as_str().filter(|s| !s.trim().is_empty()).ok_or("step missing name")?;
+        let status = step["status"].as_str().ok_or("step missing status")?;
+        let conclusion = step["conclusion"].as_str();
+        if status == "completed" && conclusion == Some("success") {
+            executed_steps = executed_steps.checked_add(1).ok_or("step count overflow")?;
+        }
+        steps.push(StepSnapshot { number, name: name.to_owned(), status: status.to_owned(), conclusion: conclusion.map(str::to_owned) });
+    }
+    Ok(JobSnapshot {
+        id: positive_id(job, "id")?, run_id, run_attempt: attempt,
+        name: job["name"].as_str().ok_or("job missing name")?.to_owned(),
+        status: job["status"].as_str().ok_or("job missing status")?.to_owned(),
+        conclusion: job["conclusion"].as_str().map(str::to_owned),
+        executed_steps, steps,
+    })
 }
 
 fn parse_explicit_dependencies(body: &str, current_repository: &str) -> Vec<DependencyIdentity> {
@@ -479,6 +562,8 @@ mod tests {
     fn run(sha: &str, status: &str, conclusion: Option<&str>) -> WorkflowSnapshot {
         WorkflowSnapshot {
             id: 1,
+            run_attempt: 1,
+            latest_observed_attempt: 1,
             name: "CI".into(),
             event: "pull_request".into(),
             status: status.into(),
@@ -488,13 +573,36 @@ mod tests {
             created_at: "".into(),
             jobs: vec![JobSnapshot {
                 id: 2,
+                run_id: 1,
+                run_attempt: 1,
                 name: "unit".into(),
                 status: "completed".into(),
                 conclusion: Some("success".into()),
                 executed_steps: 2,
+                steps: vec![],
             }],
             executed_steps: 2,
         }
+    }
+    #[test]
+    fn job_parser_binds_attempt_and_counts_success_only() {
+        let mut job = serde_json::json!({
+            "id": 9, "run_id": 4, "run_attempt": 2, "head_sha": "abc",
+            "name": "unit", "status": "completed", "conclusion": "success",
+            "steps": [
+                {"number":1,"name":"test","status":"completed","conclusion":"success"},
+                {"number":2,"name":"optional","status":"completed","conclusion":"skipped"},
+                {"number":3,"name":"failed","status":"completed","conclusion":"failure"}
+            ]
+        });
+        assert_eq!(parse_job(&job, 4, 2, "abc").unwrap().executed_steps, 1);
+        assert!(parse_job(&job, 4, 1, "abc").is_err());
+        assert!(parse_job(&job, 5, 2, "abc").is_err());
+        assert!(parse_job(&job, 4, 2, "other").is_err());
+        job["steps"][1]["number"] = serde_json::json!(1);
+        assert!(parse_job(&job, 4, 2, "abc").is_err());
+        job["steps"] = Value::Null;
+        assert!(parse_job(&job, 4, 2, "abc").is_err());
     }
     #[test]
     fn draft_never_becomes_eligible() {
