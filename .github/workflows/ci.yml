@@ -13,6 +13,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Execute tracked drain SQLite verification
+        run: |
+          set -eu
+          git log -1 --format='SQLITE_TEST_SOURCE %H %T'
+          python3 --version
+          python3 crates/scheduler-sqlite/test_tracked_drain_projection.py
+          python3 crates/scheduler-sqlite/test_tracked_drain_committed_views.py
+          python3 crates/scheduler-sqlite/test_tracked_drain_competing_writers.py
+          python3 crates/scheduler-sqlite/test_tracked_drain_process_exit.py
+          python3 crates/scheduler-sqlite/test_tracked_drain_stale_snapshot.py
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
