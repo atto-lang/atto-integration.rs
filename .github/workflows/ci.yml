@@ -38,6 +38,8 @@ jobs:
         name: Tracked drain abrupt writer exit before and after commit
       - run: python3 crates/scheduler-sqlite/test_tracked_drain_concurrent.py
         name: Tracked drain WAL snapshots and concurrent writer exclusion
+      - run: python3 crates/scheduler-sqlite/test_three_worker_drain.py
+        name: Three-worker identity-specific drain SQL differential
       - run: python3 crates/scheduler-sqlite/test_repeated_incarnations.py
         name: Repeated worker incarnation SQL differential
       - run: cargo run -p staging-qualification -- --help
