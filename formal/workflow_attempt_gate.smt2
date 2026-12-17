@@ -1,0 +1,45 @@
+; Structural admission model for a required two-job workflow.
+; Provider authentication and a complete inventory are independent premises.
+(set-logic QF_LIA)
+(declare-const run Int)
+(declare-const attempt Int)
+(declare-const latest Int)
+(declare-const job1Run Int)
+(declare-const job2Run Int)
+(declare-const job1Attempt Int)
+(declare-const job2Attempt Int)
+(declare-const job1Id Int)
+(declare-const job2Id Int)
+(declare-const inventoryComplete Bool)
+(declare-const stableSnapshot Bool)
+(declare-const authenticated Bool)
+(declare-const material1 Bool)
+(declare-const material2 Bool)
+(define-fun identities () Bool
+  (and (> run 0) (> attempt 0) (= attempt latest)
+       (= job1Run run) (= job2Run run)
+       (= job1Attempt attempt) (= job2Attempt attempt)
+       (> job1Id 0) (> job2Id 0) (distinct job1Id job2Id)))
+(define-fun admitted () Bool
+  (and identities inventoryComplete stableSnapshot authenticated material1 material2))
+; Safety properties: no admitted witness may violate any requirement.
+(push) (assert admitted) (assert (<= run 0)) (check-sat) (pop)
+(push) (assert admitted) (assert (<= attempt 0)) (check-sat) (pop)
+(push) (assert admitted) (assert (distinct attempt latest)) (check-sat) (pop)
+(push) (assert admitted) (assert (or (distinct job1Run run) (distinct job2Run run))) (check-sat) (pop)
+(push) (assert admitted) (assert (or (distinct job1Attempt attempt) (distinct job2Attempt attempt))) (check-sat) (pop)
+(push) (assert admitted) (assert (or (<= job1Id 0) (<= job2Id 0))) (check-sat) (pop)
+(push) (assert admitted) (assert (= job1Id job2Id)) (check-sat) (pop)
+(push) (assert admitted) (assert (not inventoryComplete)) (check-sat) (pop)
+(push) (assert admitted) (assert (not stableSnapshot)) (check-sat) (pop)
+(push) (assert admitted) (assert (not authenticated)) (check-sat) (pop)
+(push) (assert admitted) (assert (or (not material1) (not material2))) (check-sat) (pop)
+; A valid current rerun is satisfiable (not a reject-all gate).
+(push) (assert admitted) (assert (= attempt 2)) (check-sat) (pop)
+; Negative controls: weaker gates permit stale attempts, mixed jobs,
+; duplicated job identities, missing material execution, or untrusted data.
+(push) (assert (and (> attempt 0) (> latest attempt))) (check-sat) (pop)
+(push) (assert (and (> run 0) (= attempt latest) (> attempt 1) (= job1Attempt attempt) (= job2Attempt (- attempt 1)))) (check-sat) (pop)
+(push) (assert (and (> job1Id 0) (= job1Id job2Id))) (check-sat) (pop)
+(push) (assert (and identities inventoryComplete stableSnapshot authenticated material1 (not material2))) (check-sat) (pop)
+(push) (assert (and identities inventoryComplete stableSnapshot (not authenticated) material1 material2)) (check-sat) (pop)
