@@ -1,4 +1,5 @@
 //! Planning orchestration and exact-evidence promotion gate.
+pub mod local_admission;
 use atto_integration_core::ChangeCandidate;
 use evidence_ledger::{QualificationReceipt, ReceiptError};
 use stack_planner::{plan_batches, IntegrationBatch, PlannerError};
