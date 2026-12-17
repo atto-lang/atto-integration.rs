@@ -225,7 +225,7 @@ impl Scheduler {
     pub fn poll_tracked_drain(&mut self) -> Result<TrackedDrainStatus> {
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let enabled: bool = tx.query_row(
-            "SELECT count(*)=5 FROM sqlite_schema WHERE type='trigger' AND name IN ('scheduler_drain_guard','cancel_quarantine','quarantine_stale_release','worker_replacement_guard','worker_launch_intent_guard')",
+            include_str!("sql/tracked_drain_schema.sql"),
             [], |r| r.get(0),
         )?;
         if !enabled {
