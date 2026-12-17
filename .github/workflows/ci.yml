@@ -58,3 +58,45 @@ jobs:
         name: Staging planner CLI presence
       - run: cargo run -p atto-integration -- plan examples/candidates.json
         name: CLI smoke test
+  tracked-drain-proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          persist-credentials: false
+      - name: Verify exact head and indexed tree
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git write-tree)" = "$(git rev-parse HEAD^{tree})"
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD HEAD^{tree}
+      - name: Replay bounded drain and receipt identity oracles
+        run: |
+          set -eu
+          python3 --version
+          python3 crates/scheduler-sqlite/test_tracked_drain_snapshot.py
+          python3 crates/scheduler-sqlite/test_tracked_drain_fences.py
+          python3 crates/scheduler-sqlite/test_tracked_drain_progress.py
+          python3 crates/scheduler-sqlite/test_tracked_drain_n.py
+          python3 crates/scheduler-sqlite/test_tracked_drain_parametric.py
+          test -z "$(git status --porcelain)"
+      - name: Install SMT solver
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+      - name: Check ordered SMT proof and witness results
+        run: |
+          set -eu
+          z3 -smt2 crates/scheduler-sqlite/tracked_drain_parametric.smt2 > "$RUNNER_TEMP/tracked-drain-smt.out"
+          cat "$RUNNER_TEMP/tracked-drain-smt.out"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat unsat sat unsat unsat sat unsat > "$RUNNER_TEMP/tracked-drain-smt.expected"
+          diff -u "$RUNNER_TEMP/tracked-drain-smt.expected" "$RUNNER_TEMP/tracked-drain-smt.out"
+          test -z "$(git status --porcelain)"
