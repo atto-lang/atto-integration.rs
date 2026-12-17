@@ -42,6 +42,10 @@ struct QualificationEvidence {
 #[derive(Debug, Deserialize)]
 struct WorkflowRun {
     id: u64,
+    #[serde(default)]
+    run_attempt: u32,
+    #[serde(default)]
+    latest_run_attempt: u32,
     name: String,
     created_at: String,
     url: String,
@@ -54,6 +58,10 @@ struct WorkflowRun {
 #[derive(Debug, Deserialize)]
 struct JobEvidence {
     id: u64,
+    #[serde(default)]
+    run_id: u64,
+    #[serde(default)]
+    run_attempt: u32,
     name: String,
     status: String,
     conclusion: Option<String>,
@@ -302,6 +310,16 @@ fn validate(
 
     if !unique_receipts(&evidence.workflow_runs, |x| x.id, |x| x.created_at.as_str()) {
         reasons.push("INVALID_OR_DUPLICATE_WORKFLOW_ID_OR_TIMESTAMP".into());
+    }
+    // One current-attempt receipt per run ID; never pool jobs across attempts.
+    if !evidence.workflow_runs.iter().all(|run| {
+        run.run_attempt > 0
+            && run.run_attempt == run.latest_run_attempt
+            && run.jobs.iter().all(|job| {
+                job.run_id == run.id && job.run_attempt == run.run_attempt
+            })
+    }) {
+        reasons.push("STALE_OR_MISMATCHED_WORKFLOW_ATTEMPT".into());
     }
     let mut all_job_ids = BTreeSet::new();
     if !evidence
@@ -579,6 +597,8 @@ mod tests {
     fn workflow(id: u64, sha: &str, status: &str, conclusion: Option<&str>) -> WorkflowRun {
         WorkflowRun {
             id,
+            run_attempt: 1,
+            latest_run_attempt: 1,
             name: "CI".into(),
             created_at: format!("2026-12-06T00:00:{id:02}Z"),
             url: format!("https://github.com/atto-lang/test/actions/runs/{id}"),
@@ -588,6 +608,8 @@ mod tests {
             executed_steps: 3,
             jobs: vec![JobEvidence {
                 id: id * 10 + 9,
+                run_id: id,
+                run_attempt: 1,
                 name: "tests".into(),
                 status: "completed".into(),
                 conclusion: Some("success".into()),
@@ -803,6 +825,8 @@ mod tests {
         let mut e = evidence();
         e.workflow_runs[0].jobs.push(JobEvidence {
             id: 19,
+            run_id: 1,
+            run_attempt: 1,
             name: "other".into(),
             status: "completed".into(),
             conclusion: Some("success".into()),
@@ -952,6 +976,8 @@ mod tests {
                                 run.jobs[0].steps = test_steps(first_steps);
                                 run.jobs.push(JobEvidence {
                                     id: if replay { 19 } else { 20 },
+                                    run_id: run.id,
+                                    run_attempt: run.run_attempt,
                                     name: names[second].into(),
                                     status: "completed".into(),
                                     conclusion: Some("success".into()),
@@ -1005,6 +1031,24 @@ mod tests {
         e.workflow_runs[0].jobs[0].executed_steps = 2;
         e.workflow_runs[0].executed_steps = 2;
         assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Qualified);
+    }
+
+    #[test]
+    fn workflow_attempt_requires_current_consistent_jobs() {
+        let mut e = evidence();
+        e.workflow_runs[0].latest_run_attempt = 2;
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        e.workflow_runs[0].run_attempt = 2;
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        e.workflow_runs[0].jobs[0].run_attempt = 2;
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Qualified);
+        e.workflow_runs[0].jobs[0].run_id = 2;
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        e.workflow_runs[0].jobs[0].run_id = 1;
+        e.workflow_runs[0].run_attempt = 0;
+        e.workflow_runs[0].latest_run_attempt = 0;
+        e.workflow_runs[0].jobs[0].run_attempt = 0;
+        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
     }
 
     #[test]
