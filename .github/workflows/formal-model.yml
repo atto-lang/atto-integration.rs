@@ -1,0 +1,34 @@
+name: Formal promotion model
+on:
+  pull_request:
+    paths:
+      - "formal/**"
+      - ".github/workflows/formal-model.yml"
+  push:
+    branches: ["feat/formal-promotion-model"]
+permissions:
+  contents: read
+jobs:
+  tlc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Download pinned TLC
+        run: |
+          curl --fail --location --silent --show-error \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar \
+            --output "$RUNNER_TEMP/tla2tools.jar"
+          echo "bee4a54f3ee3d4afc347c3240ec2d9e93b075104  $RUNNER_TEMP/tla2tools.jar" | sha1sum --check -
+      - name: Model-check promotion invariants
+        run: |
+          java -XX:+UseParallelGC -cp "$RUNNER_TEMP/tla2tools.jar" \
+            tlc2.TLC -workers auto \
+            -config formal/IntegrationPromotion.cfg \
+            formal/IntegrationPromotion.tla

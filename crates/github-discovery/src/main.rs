@@ -220,16 +220,16 @@ fn parse_explicit_dependencies(body: &str, current_repository: &str) -> Vec<Depe
     let mut found = std::collections::BTreeSet::new();
     const PHRASES: [&str; 5] = ["stacked on ", "depends on ", "depends upon ", "requires pr ", "parent pr "];
     for line in body.lines() {
-        let lower = line.trim().trim_start_matches(|ch: char| matches!(ch, '*' | '#' | '>' | ' ')).to_ascii_lowercase();
+        let lower = line.trim().trim_start_matches(['*', '#', '>', ' ']).to_ascii_lowercase();
         for phrase in PHRASES {
             if let Some(mut tail) = lower.strip_prefix(phrase) {
                 tail = tail.trim_start();
                 if let Some(rest) = tail.strip_prefix("pr ") { tail = rest.trim_start(); }
                 let token = tail.split_whitespace().next().unwrap_or_default().trim_start_matches('[').trim_start_matches('(');
-                let (repository, number_text) = if let Some((repo, number)) = token.rsplit_once('#') {
-                    (repo.to_owned(), number)
-                } else if let Some(number) = token.strip_prefix('#') {
+                let (repository, number_text) = if let Some(number) = token.strip_prefix('#') {
                     (current_repository.to_owned(), number)
+                } else if let Some((repo, number)) = token.rsplit_once('#') {
+                    (repo.to_owned(), number)
                 } else { break; };
                 if repository.split('/').count() == 2 && repository.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '/')) {
                     let digits: String = number_text.chars().take_while(|ch| ch.is_ascii_digit()).collect();
@@ -284,7 +284,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     if args.len() < 2 { return Err("usage: atto-github-discover <config.json> <output.json>".into()); }
     let config: Config = serde_json::from_str(&fs::read_to_string(&args[0])?)?;
-    if config.repositories.is_empty() { return Err("config.repositories must not be empty".into()); }\n    if config.max_pull_requests_per_repository == 0 || config.max_pull_requests_per_repository > PER_PAGE * 10 { return Err("max_pull_requests_per_repository must be between 1 and 1000".into()); }
+    if config.repositories.is_empty() { return Err("config.repositories must not be empty".into()); }
+    if config.max_pull_requests_per_repository == 0 || config.max_pull_requests_per_repository > PER_PAGE * 10 { return Err("max_pull_requests_per_repository must be between 1 and 1000".into()); }
     let token = env::var("GITHUB_TOKEN").map_err(|_| "GITHUB_TOKEN environment variable is required")?;
     let github = Github::new(&token)?;
     let mut repositories = Vec::new();

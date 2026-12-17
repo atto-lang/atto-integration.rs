@@ -14,7 +14,7 @@ struct PullSnapshot {
  changed_paths:Vec<String>, explicit_dependencies:Vec<DependencyIdentity>, approved_reviewers:Vec<String>,
  workflow_runs:Vec<WorkflowSnapshot>,
 }
-#[derive(Debug, Deserialize, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct DependencyIdentity { repository:String, pull_request:u64 }
 #[derive(Debug, Deserialize)]
 struct WorkflowSnapshot { id:u64, name:String, status:String, conclusion:Option<String>, head_sha:String, created_at:String, jobs:Vec<JobSnapshot>, executed_steps:u32 }
@@ -139,7 +139,19 @@ mod tests{
  fn snapshot(pulls:Vec<PullSnapshot>)->Snapshot{Snapshot{schema_version:1,collected_at:"test".into(),repositories:vec![RepositorySnapshot{repository:"atto-lang/atto-source.rs".into(),pulls,truncated:false}]}}
  fn policy()->Policy{Policy{default_min_approvals:1,max_batch_size:15,required_workflows:BTreeMap::from([("atto-lang/atto-source.rs".into(),vec!["ci".into()])]),min_approvals:BTreeMap::new()}}
  #[test]fn deterministic_dry_run_batches_independent_changes(){let m=plan(snapshot(vec![candidate(1,&"b".repeat(40),vec!["src/a.rs"]),candidate(2,&"c".repeat(40),vec!["src/b.rs"])]),policy()).unwrap();assert!(m.body.dry_run);assert_eq!(m.body.batches.len(),1);assert_eq!(m.body.batches[0].candidates.len(),2);assert_eq!(m.manifest_sha256.len(),64);}
- #[test]fn newer_failed_run_overrides_older_success(){let mut p=candidate(1,&"b".repeat(40),vec!["src/a.rs"]);let mut newer=workflow(&"b".repeat(40));newer.id=2;newer.created_at="2026-12-07T00:00:00Z".into();newer.conclusion=Some("failure".into());p.workflow_runs.push(newer);assert!(qualification_reasons(&p,&policy()).iter().any(|r|r.contains("LATEST_RUN_NOT_QUALIFIED")));}\n #[test]fn zero_step_run_fails(){let mut p=candidate(1,&"b".repeat(40),vec!["src/a.rs"]);p.workflow_runs[0].executed_steps=0;assert!(qualification_reasons(&p,&policy()).iter().any(|r|r.contains("LATEST_RUN_NOT_QUALIFIED")));}
+ #[test]fn newer_failed_run_overrides_older_success(){let mut p=candidate(1,&"b".repeat(40),vec!["src/a.rs"]);let mut newer=workflow(&"b".repeat(40));newer.id=2;newer.created_at="2026-12-07T00:00:00Z".into();newer.conclusion=Some("failure".into());p.workflow_runs.push(newer);assert!(qualification_reasons(&p,&policy()).iter().any(|r|r.contains("LATEST_RUN_NOT_QUALIFIED")));}
+ #[test]fn typed_dependencies_survive_manifest_serialization_and_ordering(){
+  let parent=candidate(1,&"b".repeat(40),vec!["src/parent.rs"]);
+  let mut child=candidate(2,&"c".repeat(40),vec!["src/child.rs"]);
+  child.explicit_dependencies.push(DependencyIdentity{repository:"atto-lang/atto-source.rs".into(),pull_request:1});
+  let manifest=plan(snapshot(vec![child,parent]),policy()).unwrap();
+  let ordered=manifest.body.batches.iter().flat_map(|b|b.candidates.iter()).map(|c|c.pull_request).collect::<Vec<_>>();
+  assert_eq!(ordered,vec![1,2]);
+  let json=serde_json::to_value(&manifest).unwrap();
+  assert_eq!(json["body"]["batches"][1]["candidates"][0]["depends_on"][0]["repository"],"atto-lang/atto-source.rs");
+  assert_eq!(json["body"]["batches"][1]["candidates"][0]["depends_on"][0]["pull_request"],1);
+ }
+ #[test]fn zero_step_run_fails(){let mut p=candidate(1,&"b".repeat(40),vec!["src/a.rs"]);p.workflow_runs[0].executed_steps=0;assert!(qualification_reasons(&p,&policy()).iter().any(|r|r.contains("LATEST_RUN_NOT_QUALIFIED")));}
  #[test]fn draft_fails(){let mut p=candidate(1,&"b".repeat(40),vec!["src/a.rs"]);p.draft=true;assert!(qualification_reasons(&p,&policy()).contains(&"DRAFT".into()));}
  #[test]fn stale_run_fails(){let mut p=candidate(1,&"b".repeat(40),vec!["src/a.rs"]);p.workflow_runs[0].head_sha="c".repeat(40);assert!(qualification_reasons(&p,&policy()).iter().any(|r|r.contains("MISSING_OR_STALE")));}
  #[test]fn missing_approval_fails(){let mut p=candidate(1,&"b".repeat(40),vec!["src/a.rs"]);p.approved_reviewers.clear();assert!(qualification_reasons(&p,&policy()).iter().any(|r|r.contains("INSUFFICIENT_APPROVALS")));}

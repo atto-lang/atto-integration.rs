@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "status_semantics": ["PASS", "FAIL", "NOT_EXECUTED", "BLOCKED", "UNKNOWN"],
+  "backends": {
+    "atto-lang/atto-source.java": {"status":"UNKNOWN","features":{}},
+    "atto-lang/atto-source.rs": {"status":"UNKNOWN","features":{}},
+    "atto-lang/atto-source.llvm": {"status":"UNKNOWN","features":{}},
+    "atto-lang/atto-source.wasm": {"status":"UNKNOWN","features":{}},
+    "atto-lang/atto-source.net": {"status":"UNKNOWN","features":{}},
+    "atto-lang/atto-source.cranelift": {"status":"UNKNOWN","features":{}},
+    "atto-lang/atto-source.forge": {"status":"UNKNOWN","features":{}},
+    "atto-lang/atto-source.js": {"status":"UNKNOWN","features":{}},
+    "atto-lang/atto-source.wasmtime": {"status":"UNKNOWN","features":{}}
+  },
+  "feature_dimensions": [
+    "parser_ast",
+    "type_checking",
+    "ownership_borrowing",
+    "generic_instantiation",
+    "named_calls",
+    "tuple_enum_patterns",
+    "module_namespace_imports",
+    "incremental_compilation",
+    "aot_compilation",
+    "guest_execution",
+    "negative_tests",
+    "formal_proofs",
+    "runtime_actor_abi"
+  ],
+  "evidence_policy": {
+    "require_exact_head_sha": true,
+    "require_nonzero_jobs": true,
+    "require_nonzero_steps": true,
+    "require_negative_controls": true,
+    "zero_step_is": "NOT_EXECUTED",
+    "missing_evidence_is": "UNKNOWN"
+  }
+}
