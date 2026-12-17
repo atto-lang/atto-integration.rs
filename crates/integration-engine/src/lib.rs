@@ -2,6 +2,7 @@
 use atto_integration_core::ChangeCandidate;
 use evidence_ledger::{QualificationReceipt, ReceiptError};
 use stack_planner::{plan_batches, IntegrationBatch, PlannerError};
+use std::collections::BTreeSet;
 use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum IntegrationError {
@@ -9,6 +10,12 @@ pub enum IntegrationError {
     Planning(#[from] PlannerError),
     #[error("no candidates supplied")]
     EmptyCandidateSet,
+    #[error("invalid or duplicate candidate identity: {0}")]
+    InvalidCandidate(String),
+    #[error("ambiguous qualification receipts for {0}")]
+    AmbiguousReceipt(String),
+    #[error("reused workflow run identity: {0}")]
+    ReusedRun(u64),
     #[error("missing qualification receipt for {0}")]
     MissingReceipt(String),
     #[error("candidate {candidate} evidence rejected: {source}")]
@@ -24,7 +31,8 @@ pub fn plan(items: &[ChangeCandidate]) -> Result<Vec<IntegrationBatch>, Integrat
     }
     Ok(plan_batches(items)?)
 }
-/// Every candidate needs an executed, passing receipt for its exact full head SHA.
+/// Legacy structural preflight only; never grants remote promotion authority.
+/// This schema has no trusted ordering, so ambiguous receipts fail closed.
 pub fn validate_promotion(
     items: &[ChangeCandidate],
     receipts: &[QualificationReceipt],
@@ -32,11 +40,30 @@ pub fn validate_promotion(
     if items.is_empty() {
         return Err(IntegrationError::EmptyCandidateSet);
     }
+    let mut candidates = BTreeSet::new();
+    let mut prs = BTreeSet::new();
+    let mut runs = BTreeSet::new();
     for c in items {
-        let r = receipts
+        if c.validate().is_err()
+            || !candidates.insert((&c.repository, &c.id))
+            || !prs.insert((&c.repository, c.pull_request))
+        {
+            return Err(IntegrationError::InvalidCandidate(c.id.clone()));
+        }
+        let mut matching = receipts
             .iter()
-            .find(|r| r.candidate_id == c.id && r.repository == c.repository)
+            .filter(|r| r.candidate_id == c.id && r.repository == c.repository);
+        let r = matching
+            .next()
             .ok_or_else(|| IntegrationError::MissingReceipt(c.id.clone()))?;
+        if matching.next().is_some() {
+            return Err(IntegrationError::AmbiguousReceipt(c.id.clone()));
+        }
+        if let Some(run) = r.workflow_run_id {
+            if !runs.insert(run) {
+                return Err(IntegrationError::ReusedRun(run));
+            }
+        }
         r.validate_for(&c.head_sha)
             .map_err(|source| IntegrationError::InvalidEvidence {
                 candidate: c.id.clone(),
@@ -85,6 +112,36 @@ mod tests {
     #[test]
     fn exact_passing_receipt_allows_gate() {
         assert!(validate_promotion(&[c()], &[r()]).is_ok());
+    }
+    #[test]
+    fn contradictory_receipts_block_in_both_orders() {
+        let pass = r();
+        let mut fail = r();
+        fail.status = QualificationStatus::Failed;
+        fail.workflow_run_id = Some(10);
+        for receipts in [[pass.clone(), fail.clone()], [fail, pass]] {
+            assert!(matches!(
+                validate_promotion(&[c()], &receipts),
+                Err(IntegrationError::AmbiguousReceipt(_))
+            ));
+        }
+    }
+    #[test]
+    fn duplicate_receipts_and_candidates_block() {
+        assert!(validate_promotion(&[c()], &[r(), r()]).is_err());
+        assert!(validate_promotion(&[c(), c()], &[r()]).is_err());
+    }
+    #[test]
+    fn run_replay_across_candidates_blocks() {
+        let mut second = c();
+        second.id = "pr-8".into();
+        second.pull_request = 8;
+        let mut receipt = r();
+        receipt.candidate_id = second.id.clone();
+        assert!(matches!(
+            validate_promotion(&[c(), second], &[r(), receipt]),
+            Err(IntegrationError::ReusedRun(9))
+        ));
     }
     #[test]
     fn failed_receipt_blocks() {
