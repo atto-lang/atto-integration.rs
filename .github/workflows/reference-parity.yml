@@ -1,0 +1,18 @@
+name: Reference parity oracle
+on:
+  pull_request:
+    paths:
+      - "parity/**"
+      - ".github/workflows/reference-parity.yml"
+  push:
+    branches: ["feat/integration-train-concurrent-qualification"]
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: node parity/checked-i32.mjs

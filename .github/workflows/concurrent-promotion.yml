@@ -1,0 +1,20 @@
+name: Concurrent promotion model
+on:
+  pull_request:
+    paths:
+      - "formal/**"
+      - ".github/workflows/concurrent-promotion.yml"
+  push:
+    branches: ["feat/integration-train-concurrent-qualification"]
+permissions:
+  contents: read
+jobs:
+  bounded-model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exhaustively check model and negative controls
+        run: node formal/concurrent-promotion.mjs
