@@ -1,0 +1,11 @@
+[package]
+name="staging-qualification"
+version.workspace=true
+edition.workspace=true
+license.workspace=true
+[[bin]]
+name="atto-staging-qualify"
+path="src/main.rs"
+[dependencies]
+serde.workspace=true
+serde_json.workspace=true
