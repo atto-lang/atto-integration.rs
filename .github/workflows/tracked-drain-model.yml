@@ -1,0 +1,41 @@
+name: Tracked drain abstract model
+on:
+  pull_request:
+    paths:
+      - 'verification/tracked-drain-*-model.mjs'
+      - '.github/workflows/tracked-drain-model.yml'
+      - 'crates/scheduler-sqlite/**'
+  push:
+    branches:
+      - 'audit/tracked-drain-permit-model-20261209'
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source revision
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - name: Two-worker safety and termination model
+        run: node verification/tracked-drain-permit-model.mjs
+      - name: Compositional split-registration model
+        run: node verification/tracked-drain-split-registration-model.mjs
+
+      - name: Actual SQL post-drain split registration
+        run: python3 crates/scheduler-sqlite/test_post_drain_registration.py
+
+      - name: Actual SQL repeated-incarnation drain regression
+        run: python3 crates/scheduler-sqlite/test_drain_incarnations.py
+
+      - name: Actual SQL unpermitted registration retirement
+        run: python3 crates/scheduler-sqlite/test_unpermitted_worker.py
+
+      - name: Ambiguous launch recovery model
+        run: node verification/tracked-drain-ambiguous-launch-model.mjs

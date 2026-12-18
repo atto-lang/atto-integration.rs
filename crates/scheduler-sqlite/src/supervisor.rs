@@ -16,6 +16,25 @@ pub enum StopProgress {
     Acknowledged,
 }
 
+/// A committed permit exists but the OS spawn returned an error. The lease
+/// remains quarantined: this error is not a cleanup or no-spawn receipt.
+/// A trusted reconciler may use the exact lease to inspect durable obligations.
+#[derive(Debug)]
+pub struct UnresolvedLaunch {
+    pub lease: Lease,
+    pub source: io::Error,
+}
+impl std::fmt::Display for UnresolvedLaunch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "registered worker launch unresolved: {}", self.source)
+    }
+}
+impl std::error::Error for UnresolvedLaunch {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
 /// The caller must bind the actual child to the exact acquired lease, enable both
 /// cancellation extensions before launching, retain the sole stdin writer, and
 /// keep the supervisor alive until cleanup. The child must treat EOF as STOP.
@@ -70,7 +89,9 @@ impl OwnedWorker {
         if !prepare_launch(scheduler, lease)? {
             return Ok(None);
         }
-        let child = command.stdin(Stdio::piped()).spawn()?;
+        let child = command.stdin(Stdio::piped()).spawn().map_err(|source| UnresolvedLaunch {
+            lease: lease.clone(), source,
+        })?;
         Ok(Some(Self {
             lease: lease.clone(), child, deadline: None, exit: None,
             kill_sent: false, acknowledged: false,
@@ -229,6 +250,44 @@ mod tests {
         assert_eq!(s.pending_workers().unwrap(), 0);
         let count: i64 = s.db.query_row("SELECT count(*) FROM worker_claim", [], |r| r.get(0)).unwrap();
         assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn failed_spawn_retains_permit_and_exact_identity() {
+        let mut s = Scheduler::create(":memory:", &[Candidate {
+            id: 1, repository: 1, manifest: [1;32], parents: vec![],
+        }]).unwrap();
+        s.enable_cancellation_protocol().unwrap();
+        s.enable_expiry_quarantine().unwrap();
+        s.enable_worker_registry().unwrap();
+        s.enable_worker_launch_gate().unwrap();
+        let lease = s.acquire(1, "worker", 5).unwrap().unwrap();
+        // A child path under the current executable (a file) cannot be executed.
+        let mut command = Command::new(std::env::current_exe().unwrap().join("not-a-program"));
+        let failure = match OwnedWorker::spawn_registered(&mut s, &lease, &mut command) {
+            Err(error) => error,
+            Ok(_) => panic!("expected spawn failure"),
+        };
+        let unresolved = failure.downcast_ref::<UnresolvedLaunch>().expect("typed launch error");
+        assert_eq!(unresolved.lease, lease);
+        assert_eq!(s.pending_workers().unwrap(), 1);
+        assert_eq!(s.db.query_row("SELECT count(*) FROM worker_launch_intent", [], |r| r.get::<_,i64>(0)).unwrap(), 1);
+        assert!(!s.authorize_worker_launch(&lease).unwrap());
+        s.begin_drain().unwrap();
+        assert!(!s.abandon_unpermitted_worker(&lease).unwrap());
+        assert!(s.request_cancellation(&lease).unwrap());
+        match s.acknowledge_cancellation(&lease) {
+            Err(rusqlite::Error::SqliteFailure(code, Some(message))) => {
+                assert_eq!(code.extended_code, 1811); // SQLITE_CONSTRAINT_TRIGGER
+                assert_eq!(message, "worker cleanup pending");
+            }
+            other => panic!("expected worker cleanup trigger denial, got {other:?}"),
+        }
+        assert_eq!(s.db.query_row("SELECT count(*) FROM cancel_ack", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
+        let status = s.poll_tracked_drain().unwrap();
+        assert_eq!(status.pending_workers, 1);
+        assert_eq!(status.pending_cancellations, 1);
+        assert!(!status.locally_quiescent());
     }
 
     #[test]

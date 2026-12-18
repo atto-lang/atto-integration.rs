@@ -334,6 +334,18 @@ impl Scheduler {
         Ok(self.db.execute(include_str!("sql/confirm_worker_cleanup.sql"),
             params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce])? == 1)
     }
+    /// During drain only, retire an exact registered claim that never received
+    /// a durable launch permit. Requires a trusted, reconciled launch gate and
+    /// exclusive use of gated launchers since installation. Do not use if any
+    /// worker may bypass the gate. Authorized or ambiguous launches are denied.
+    /// This does not release the lease or acknowledge cancellation.
+    pub fn abandon_unpermitted_worker(&mut self, lease: &Lease) -> Result<bool> {
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let accepted = tx.execute(include_str!("sql/abandon_unpermitted_worker.sql"),
+            params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce])? == 1;
+        tx.commit()?;
+        Ok(accepted)
+    }
     /// Local durable unresolved claims, not an OS process count.
     pub fn pending_workers(&self) -> Result<i64> {
         self.db.query_row("SELECT count(*) FROM pending_worker", [], |r| r.get(0))
@@ -712,6 +724,37 @@ mod tests {
         assert!(s.confirm_worker_cleanup(&second).unwrap());
         assert!(s.acknowledge_cancellation(&second).unwrap());
         assert!(!s.authorize_worker_launch(&second).unwrap());
+    }
+    #[test]
+    fn unpermitted_drain_claim_retirement_preserves_authorized_worker_debt() {
+        let mut s = Scheduler::create(":memory:", &[
+            Candidate { id: 1, repository: 1, manifest: [1;32], parents: vec![] },
+            Candidate { id: 2, repository: 2, manifest: [2;32], parents: vec![] },
+        ]).unwrap();
+        s.enable_cancellation_protocol().unwrap();
+        s.enable_expiry_quarantine().unwrap();
+        s.enable_worker_registry().unwrap();
+        s.enable_worker_launch_gate().unwrap();
+        let a = s.acquire(1, "worker-a", 2).unwrap().unwrap();
+        let b = s.acquire(2, "worker-b", 2).unwrap().unwrap();
+        assert!(s.register_worker(&a).unwrap());
+        assert!(s.register_worker(&b).unwrap());
+        assert!(s.authorize_worker_launch(&b).unwrap());
+        assert!(!s.abandon_unpermitted_worker(&a).unwrap());
+        s.begin_drain().unwrap();
+        assert!(s.request_cancellation(&a).unwrap());
+        let mut wrong = a.clone();
+        wrong.nonce = vec![7;32];
+        assert!(!s.abandon_unpermitted_worker(&wrong).unwrap());
+        assert!(!s.abandon_unpermitted_worker(&b).unwrap());
+        assert!(s.abandon_unpermitted_worker(&a).unwrap());
+        assert!(!s.abandon_unpermitted_worker(&a).unwrap());
+        assert!(!s.authorize_worker_launch(&a).unwrap());
+        let status = s.poll_tracked_drain().unwrap();
+        assert_eq!(status, TrackedDrainStatus { running_leases: 2, pending_workers: 1, pending_cancellations: 1 });
+        assert!(s.acknowledge_cancellation(&a).unwrap());
+        assert!(!s.poll_tracked_drain().unwrap().locally_quiescent());
+        assert_eq!(s.pending_workers().unwrap(), 1);
     }
     #[test]
     fn tracked_drain_does_not_confuse_lease_expiry_with_worker_cleanup() {
