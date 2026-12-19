@@ -1,4 +1,5 @@
 //! Deterministic, fail-closed staging manifest planner. It never writes Git refs.
+use atto_integration_core::{changed_paths_overlap, valid_path_inventory};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -62,6 +63,8 @@ struct WorkflowSnapshot {
 struct JobSnapshot {
     run_id: u64,
     run_attempt: u32,
+    runner_id: u64,
+    head_sha: String,
     status: String,
     conclusion: Option<String>,
     executed_steps: u32,
@@ -137,6 +140,9 @@ fn qualification_reasons(pr: &PullSnapshot, policy: &Policy) -> Vec<String> {
     if !sha_valid(&pr.head_sha) {
         reasons.push("INVALID_HEAD_SHA".into());
     }
+    if !valid_path_inventory(&pr.changed_paths) {
+        reasons.push("INVALID_OR_EMPTY_PATH_INVENTORY".into());
+    }
     let required = policy
         .required_workflows
         .get(&pr.repository)
@@ -181,6 +187,8 @@ fn qualification_reasons(pr: &PullSnapshot, policy: &Policy) -> Vec<String> {
                     && r.jobs.iter().all(|j| {
                         j.run_id == r.id
                             && j.run_attempt == r.run_attempt
+                            && j.runner_id > 0
+                            && j.head_sha == r.head_sha
                             && j.status == "completed"
                             && j.conclusion.as_deref() == Some("success")
                             && j.executed_steps > 0
@@ -327,7 +335,7 @@ fn plan(snapshot: Snapshot, policy: Policy) -> Result<Manifest, Box<dyn Error>> 
                 && batch
                     .candidates
                     .iter()
-                    .any(|c| c.changed_paths.iter().any(|p| paths.contains(p)));
+                    .any(|c| changed_paths_overlap(&paths, &c.changed_paths));
             let dependency_pair = batch.candidates.iter().any(|c| {
                 candidate.depends_on.contains(&DependencyIdentity {
                     repository: c.repository.clone(),
@@ -418,6 +426,8 @@ mod tests {
             jobs: vec![JobSnapshot {
                 run_id: 1,
                 run_attempt: 1,
+                runner_id: 42,
+                head_sha: sha.into(),
                 status: "completed".into(),
                 conclusion: Some("success".into()),
                 executed_steps: 3,
@@ -565,6 +575,17 @@ mod tests {
             .any(|r| r.contains("INSUFFICIENT_APPROVALS")));
     }
     #[test]
+    fn job_runner_and_head_required_for_staging() {
+        for wrong_head in [false, true] {
+            let mut c = candidate(1, &"b".repeat(40), vec!["src/a.rs"]);
+            if wrong_head { c.workflow_runs[0].jobs[0].head_sha = "c".repeat(40); }
+            else { c.workflow_runs[0].jobs[0].runner_id = 0; }
+            let m = plan(snapshot(vec![c]), policy()).unwrap();
+            assert!(m.body.batches.is_empty());
+            assert_eq!(m.body.blocked.len(),1);
+        }
+    }
+    #[test]
     fn overlapping_paths_split() {
         let m = plan(
             snapshot(vec![
@@ -575,6 +596,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(m.body.batches.len(), 2);
+    }
+    #[test]
+    fn directory_file_overlap_splits_manifest_batches() {
+        for (a,b) in [("src","src/lib.rs"),("src/lib.rs","src")] {
+            let m = plan(snapshot(vec![candidate(1,&"b".repeat(40),vec![a]),
+                candidate(2,&"c".repeat(40),vec![b])]),policy()).unwrap();
+            assert_eq!(m.body.batches.len(),2);
+        }
+        let m = plan(snapshot(vec![candidate(1,&"b".repeat(40),vec!["a/../b"])]),policy()).unwrap();
+        assert!(m.body.batches.is_empty());
+        assert_eq!(m.body.blocked.len(),1);
     }
     #[test]
     fn differing_bases_split() {
