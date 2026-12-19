@@ -43,7 +43,10 @@ impl ChangeCandidate {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidSha;
 pub fn validate_sha(value: &str) -> Result<(), InvalidSha> {
-    if (value.len() == 40 || value.len() == 64) && value.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if (value.len() == 40 || value.len() == 64)
+        && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && value.bytes().any(|b| b != b'0')
+    {
         Ok(())
     } else {
         Err(InvalidSha)
@@ -90,6 +93,12 @@ mod tests {
         let mut c = sample();
         c.head_sha = "abc".into();
         assert_eq!(c.validate(), Err(CandidateError::InvalidHeadSha));
+    }
+    #[test]
+    fn rejects_noncanonical_and_zero_sha() {
+        for value in ["0".repeat(40), "A".repeat(40), "0".repeat(64)] {
+            assert!(validate_sha(&value).is_err());
+        }
     }
     #[test]
     fn rejects_duplicate_dependencies() {
