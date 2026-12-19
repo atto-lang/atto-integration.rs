@@ -77,6 +77,8 @@ struct JobSnapshot {
     id: u64,
     run_id: u64,
     run_attempt: u32,
+    runner_id: u64,
+    head_sha: String,
     name: String,
     status: String,
     conclusion: Option<String>,
@@ -203,10 +205,8 @@ impl Github {
                 .ok_or("invalid PR head")?.to_owned();
             let files_url = format!("{API}/repos/{encoded}/pulls/{number}/files");
             let files = self.array_pages(&files_url, None).await?;
-            let changed_paths = files
-                .iter()
-                .filter_map(|f| f["filename"].as_str().map(str::to_owned))
-                .collect::<Vec<_>>();
+            let changed_count = raw["changed_files"].as_u64().ok_or("missing changed-file count")?;
+            let changed_paths = complete_changed_paths(&files, changed_count)?;
             let runs_url = format!(
                 "{API}/repos/{encoded}/actions/runs?head_sha={head_sha}&event=pull_request"
             );
@@ -266,8 +266,14 @@ impl Github {
             if raw_reviews != self.array_pages(&reviews_url, None).await? {
                 return Err("reviews changed during evidence collection".into());
             }
+            // A stable PR head alone is not proof of a stable paginated file list.
+            let again = self.array_pages(&files_url, None).await?;
+            if files != again {
+                return Err("changed-file inventory changed during collection".into());
+            }
             let refreshed: Value = self.get(&pull_url).await?.json().await?;
             if !same_pull_observation(&raw, &refreshed)
+                || refreshed["changed_files"].as_u64() != Some(changed_count)
                 || raw.get("mergeable") != refreshed.get("mergeable")
                 || raw.get("merged") != refreshed.get("merged") {
                 return Err("PR changed during evidence collection".into());
@@ -314,6 +320,41 @@ impl Github {
             truncated,
         })
     }
+}
+
+// Git paths are exact UTF-8 strings here, not normalized OS paths.
+// Reject an ambiguous inventory rather than quietly dropping an entry.
+fn valid_changed_path(path: &str) -> bool {
+    !path.contains('\0') && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+fn complete_changed_paths(files: &[Value], expected_count: u64) -> Result<Vec<String>, Box<dyn Error>> {
+    if u64::try_from(files.len())? != expected_count {
+        return Err("incomplete changed-file inventory".into());
+    }
+    let mut destinations = std::collections::BTreeSet::new();
+    let mut touched = std::collections::BTreeSet::new();
+    for file in files {
+        let path = file["filename"].as_str().filter(|s| valid_changed_path(s)).ok_or("invalid changed filename")?;
+        if !destinations.insert(path) {
+            return Err("duplicate changed filename".into());
+        }
+        touched.insert(path.to_owned());
+        match file["status"].as_str() {
+            Some("renamed" | "copied") => {
+                let previous = file["previous_filename"].as_str().filter(|s| valid_changed_path(s) && *s != path)
+                    .ok_or("invalid previous filename")?;
+                touched.insert(previous.to_owned());
+            }
+            Some("added" | "removed" | "modified" | "changed" | "unchanged") => {
+                if file.get("previous_filename").is_some_and(|v| !v.is_null()) {
+                    return Err("unexpected previous filename".into());
+                }
+            }
+            _ => return Err("unknown changed-file status".into()),
+        }
+    }
+    Ok(touched.into_iter().collect())
 }
 
 fn valid_oid(s: &str) -> bool {
@@ -458,6 +499,7 @@ fn parse_job(job: &Value, run_id: u64, attempt: u32, head: &str) -> Result<JobSn
     }
     Ok(JobSnapshot {
         id: positive_id(job, "id")?, run_id, run_attempt: attempt,
+        runner_id: job["runner_id"].as_u64().unwrap_or(0), head_sha: head.to_owned(),
         name: job["name"].as_str().ok_or("job missing name")?.to_owned(),
         status: job["status"].as_str().ok_or("job missing status")?.to_owned(),
         conclusion: job["conclusion"].as_str().map(str::to_owned),
@@ -663,6 +705,8 @@ mod tests {
                 id: 2,
                 run_id: 1,
                 run_attempt: 1,
+                runner_id: 42,
+                head_sha: sha.into(),
                 name: "unit".into(),
                 status: "completed".into(),
                 conclusion: Some("success".into()),
@@ -686,7 +730,10 @@ mod tests {
                 {"number":3,"name":"optional2","status":"completed","conclusion":"skipped"}
             ]
         });
-        assert_eq!(parse_job(&job, 4, 2, "abc").unwrap().executed_steps, 1);
+        let parsed = parse_job(&job, 4, 2, "abc").unwrap();
+        assert_eq!(parsed.executed_steps, 1);
+        assert_eq!(parsed.runner_id, 42);
+        assert_eq!(parsed.head_sha, "abc");
         let mut contradictory = job.clone();
         contradictory["steps"][2]["conclusion"] = serde_json::json!("failure");
         assert!(parse_job(&contradictory, 4, 2, "abc").is_err());
@@ -777,6 +824,28 @@ mod tests {
             vec!["reviewer".to_owned()]
         );
     }
+    #[test]
+    fn changed_path_inventory_requires_complete_rename_footprint() {
+        let renamed = serde_json::json!({"filename":"new/file.rs","status":"renamed","previous_filename":"old/file.rs"});
+        let copied = serde_json::json!({"filename":"copy.rs","status":"copied","previous_filename":"old/file.rs"});
+        let modified = serde_json::json!({"filename":"é.rs","status":"modified"});
+        assert_eq!(complete_changed_paths(&[renamed.clone(),copied.clone(),modified.clone()],3).unwrap(),
+            vec!["copy.rs","new/file.rs","old/file.rs","é.rs"]);
+        assert!(complete_changed_paths(&[renamed.clone()],2).is_err());
+        assert!(complete_changed_paths(&[renamed.clone(),renamed.clone()],2).is_err());
+        for invalid in [
+            serde_json::json!({"status":"added"}),
+            serde_json::json!({"filename":"a//b","status":"modified"}),
+            serde_json::json!({"filename":"a/../b","status":"modified"}),
+            serde_json::json!({"filename":"a","status":"future"}),
+            serde_json::json!({"filename":"a","status":"renamed"}),
+            serde_json::json!({"filename":"a","status":"copied","previous_filename":"a"}),
+            serde_json::json!({"filename":"a","status":"modified","previous_filename":"b"}),
+        ] { assert!(complete_changed_paths(&[invalid],1).is_err()); }
+        assert_eq!(complete_changed_paths(&[],0).unwrap(),Vec::<String>::new());
+        assert_eq!(complete_changed_paths(&[modified,serde_json::json!({"filename":"e\u{301}.rs","status":"added"})],2).unwrap().len(),2);
+    }
+
     #[test]
     fn draft_never_becomes_eligible() {
         assert_eq!(
