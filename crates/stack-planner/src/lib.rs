@@ -77,8 +77,7 @@ pub fn isolate_confirmed_failures(
     // Validate even nodes that will be excluded, so bad graphs cannot hide.
     let _ = plan_batches(items)?;
     let order = topological_order(items)?;
-    let map: std::collections::BTreeMap<_, _> =
-        items.iter().map(|c| (c.id.as_str(), c)).collect();
+    let map: std::collections::BTreeMap<_, _> = items.iter().map(|c| (c.id.as_str(), c)).collect();
     if failed_ids.is_empty() {
         return Err(PlannerError::EmptyFailures);
     }
@@ -90,7 +89,11 @@ pub fn isolate_confirmed_failures(
     }
     let mut blocked = confirmed.clone();
     for id in order {
-        if map[id.as_str()].depends_on.iter().any(|d| blocked.contains(d)) {
+        if map[id.as_str()]
+            .depends_on
+            .iter()
+            .any(|d| blocked.contains(d))
+        {
             blocked.insert(id);
         }
     }
@@ -143,7 +146,10 @@ mod tests {
         ];
         let plan = isolate_confirmed_failures(&items, &["a".into()]).unwrap();
         assert_eq!(plan.confirmed_failures, BTreeSet::from(["a".into()]));
-        assert_eq!(plan.dependency_blocked, BTreeSet::from(["b".into(), "c".into()]));
+        assert_eq!(
+            plan.dependency_blocked,
+            BTreeSet::from(["b".into(), "c".into()])
+        );
         assert_eq!(plan.retry_batches.len(), 1);
         assert_eq!(plan.retry_batches[0].candidate_ids, vec!["d"]);
     }

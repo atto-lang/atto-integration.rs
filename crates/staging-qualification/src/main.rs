@@ -139,7 +139,9 @@ fn material_steps_ok(job: &JobEvidence, required: &[String]) -> bool {
     }) {
         return false;
     }
-    let executed = job.steps.iter()
+    let executed = job
+        .steps
+        .iter()
         .filter(|s| s.conclusion.as_deref() == Some("success"))
         .count();
     if executed != job.executed_steps as usize {
@@ -147,7 +149,9 @@ fn material_steps_ok(job: &JobEvidence, required: &[String]) -> bool {
     }
     required.iter().all(|name| {
         let mut matches = job.steps.iter().filter(|s| &s.name == name);
-        matches.next().is_some_and(|s| s.conclusion.as_deref() == Some("success"))
+        matches
+            .next()
+            .is_some_and(|s| s.conclusion.as_deref() == Some("success"))
             && matches.next().is_none()
     })
 }
@@ -314,6 +318,7 @@ fn validate(
     if !unique_receipts(&evidence.workflow_runs, |x| x.id, |x| x.created_at.as_str()) {
         reasons.push("INVALID_OR_DUPLICATE_WORKFLOW_ID_OR_TIMESTAMP".into());
     }
+    // Each job identity must occur only once in the evidence inventory.
     let mut all_job_ids = BTreeSet::new();
     if !evidence
         .workflow_runs
@@ -381,14 +386,20 @@ fn validate(
             reasons.push(format!("REQUIRED_JOB_ROSTER_MISMATCH:{name}"));
             continue;
         }
-        let Some(material_policy) = policy.required_material_steps
-            .get(&candidate.repository).and_then(|m| m.get(name)) else {
+        let Some(material_policy) = policy
+            .required_material_steps
+            .get(&candidate.repository)
+            .and_then(|m| m.get(name))
+        else {
             reasons.push(format!("NO_REQUIRED_MATERIAL_STEP_POLICY:{name}"));
             continue;
         };
         if material_policy.len() != expected_jobs.len()
-            || !run.jobs.iter().all(|job| material_policy.get(&job.name)
-                .is_some_and(|required| material_steps_ok(job, required)))
+            || !run.jobs.iter().all(|job| {
+                material_policy
+                    .get(&job.name)
+                    .is_some_and(|required| material_steps_ok(job, required))
+            })
         {
             reasons.push(format!("REQUIRED_MATERIAL_STEPS_NOT_VERIFIED:{name}"));
             continue;
@@ -580,12 +591,18 @@ mod tests {
         }
     }
     fn test_steps(count: u32) -> Vec<StepEvidence> {
-        (1..=count).map(|number| StepEvidence {
-            number,
-            name: if number == 1 { "Execute tests".into() } else { format!("Other {number}") },
-            status: "completed".into(),
-            conclusion: Some("success".into()),
-        }).collect()
+        (1..=count)
+            .map(|number| StepEvidence {
+                number,
+                name: if number == 1 {
+                    "Execute tests".into()
+                } else {
+                    format!("Other {number}")
+                },
+                status: "completed".into(),
+                conclusion: Some("success".into()),
+            })
+            .collect()
     }
     fn workflow(id: u64, sha: &str, status: &str, conclusion: Option<&str>) -> WorkflowRun {
         WorkflowRun {
@@ -656,9 +673,10 @@ mod tests {
             )]),
             required_material_steps: BTreeMap::from([(
                 "atto-lang/atto-source.rs".into(),
-                BTreeMap::from([("CI".into(), BTreeMap::from([(
-                    "tests".into(), vec!["Execute tests".into()],
-                )]))]),
+                BTreeMap::from([(
+                    "CI".into(),
+                    BTreeMap::from([("tests".into(), vec!["Execute tests".into()])]),
+                )]),
             )]),
             required_negative_controls: BTreeMap::from([(
                 "atto-lang/atto-source.rs".into(),
@@ -728,7 +746,10 @@ mod tests {
         e.workflow_runs[0].jobs[0].executed_steps = 0;
         let report = validate(&candidate(), &e, &policy());
         assert_eq!(report.status, QualificationStatus::Blocked);
-        assert!(report.reasons.iter().any(|r| r.contains("REQUIRED_MATERIAL_STEPS_NOT_VERIFIED")));
+        assert!(report
+            .reasons
+            .iter()
+            .any(|r| r.contains("REQUIRED_MATERIAL_STEPS_NOT_VERIFIED")));
     }
     #[test]
     fn empty_jobs_block() {
@@ -855,17 +876,24 @@ mod tests {
         c.source_prs[0].merge_commit_sha = "f".repeat(40);
         let report = validate(&c, &evidence(), &policy());
         assert_eq!(report.status, QualificationStatus::Blocked);
-        assert!(report.reasons.contains(&"SOURCE_PR_TAIL_COMMIT_MISMATCH".into()));
+        assert!(report
+            .reasons
+            .contains(&"SOURCE_PR_TAIL_COMMIT_MISMATCH".into()));
         let mut c = candidate();
         c.candidate_tree_sha = "d".repeat(64);
         let mut e = evidence();
         e.candidate_tree_sha = c.candidate_tree_sha.clone();
         let report = validate(&c, &e, &policy());
         assert_eq!(report.status, QualificationStatus::Blocked);
-        assert!(report.reasons.contains(&"MIXED_CANDIDATE_GIT_OBJECT_FORMAT".into()));
+        assert!(report
+            .reasons
+            .contains(&"MIXED_CANDIDATE_GIT_OBJECT_FORMAT".into()));
         let mut c = candidate();
         c.source_prs[0].head_sha = "e".repeat(64);
-        assert_eq!(validate(&c, &evidence(), &policy()).status, QualificationStatus::Blocked);
+        assert_eq!(
+            validate(&c, &evidence(), &policy()).status,
+            QualificationStatus::Blocked
+        );
     }
     #[test]
     fn timestamp_calendar_controls() {
@@ -920,12 +948,14 @@ mod tests {
         p.required_material_steps
             .get_mut("atto-lang/atto-source.rs")
             .unwrap()
-            .insert("second-CI".into(), BTreeMap::from([(
-                "tests".into(),
-                vec!["Execute tests".into()],
-            )]));
+            .insert(
+                "second-CI".into(),
+                BTreeMap::from([("tests".into(), vec!["Execute tests".into()])]),
+            );
         let report = validate(&candidate(), &e, &p);
-        assert!(report.reasons.contains(&"INVALID_OR_REUSED_GLOBAL_JOB_ID".into()));
+        assert!(report
+            .reasons
+            .contains(&"INVALID_OR_REUSED_GLOBAL_JOB_ID".into()));
         assert_eq!(report.status, QualificationStatus::Blocked);
         e.workflow_runs[1].jobs[0].id = 29;
         assert_eq!(
@@ -964,8 +994,12 @@ mod tests {
             .get_mut("CI")
             .unwrap()
             .push("native-aot".into());
-        p.required_material_steps.get_mut("atto-lang/atto-source.rs").unwrap()
-            .get_mut("CI").unwrap().insert("native-aot".into(), vec!["Execute tests".into()]);
+        p.required_material_steps
+            .get_mut("atto-lang/atto-source.rs")
+            .unwrap()
+            .get_mut("CI")
+            .unwrap()
+            .insert("native-aot".into(), vec!["Execute tests".into()]);
         for first in 0..3 {
             for second in 0..3 {
                 for first_steps in 0..3 {
@@ -1010,29 +1044,80 @@ mod tests {
         let mut e = evidence();
         let mut p = policy();
         p.required_material_steps.clear();
-        assert_eq!(validate(&candidate(), &e, &p).status, QualificationStatus::Blocked);
+        assert_eq!(
+            validate(&candidate(), &e, &p).status,
+            QualificationStatus::Blocked
+        );
         e.workflow_runs[0].jobs[0].steps.clear();
-        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        assert_eq!(
+            validate(&candidate(), &e, &policy()).status,
+            QualificationStatus::Blocked
+        );
         let mut e = evidence();
         e.workflow_runs[0].jobs[0].steps[0].name = "Set up job".into();
-        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        assert_eq!(
+            validate(&candidate(), &e, &policy()).status,
+            QualificationStatus::Blocked
+        );
         let mut e = evidence();
         e.workflow_runs[0].jobs[0].steps[0].conclusion = Some("skipped".into());
-        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        assert_eq!(
+            validate(&candidate(), &e, &policy()).status,
+            QualificationStatus::Blocked
+        );
         let mut e = evidence();
         e.workflow_runs[0].jobs[0].steps[1].name = "Execute tests".into();
-        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        assert_eq!(
+            validate(&candidate(), &e, &policy()).status,
+            QualificationStatus::Blocked
+        );
         let mut e = evidence();
         e.workflow_runs[0].jobs[0].steps[1].number = 1;
-        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        assert_eq!(
+            validate(&candidate(), &e, &policy()).status,
+            QualificationStatus::Blocked
+        );
         let mut e = evidence();
         e.workflow_runs[0].jobs[0].steps[1].conclusion = Some("failure".into());
-        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        assert_eq!(
+            validate(&candidate(), &e, &policy()).status,
+            QualificationStatus::Blocked
+        );
         let mut e = evidence();
         e.workflow_runs[0].jobs[0].steps[1].conclusion = Some("skipped".into());
         e.workflow_runs[0].jobs[0].executed_steps = 2;
         e.workflow_runs[0].executed_steps = 2;
-        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Qualified);
+        assert_eq!(
+            validate(&candidate(), &e, &policy()).status,
+            QualificationStatus::Qualified
+        );
+    }
+
+    #[test]
+    fn globally_reused_job_id_blocks_even_under_different_workflow_name() {
+        let mut e = evidence();
+        let mut extra = workflow(2, &"c".repeat(40), "completed", Some("success"));
+        extra.name = "unrelated-workflow".into();
+        extra.jobs[0].id = e.workflow_runs[0].jobs[0].id;
+        e.workflow_runs.push(extra);
+        let report = validate(&candidate(), &e, &policy());
+        assert_eq!(report.status, QualificationStatus::Blocked);
+        assert!(report
+            .reasons
+            .iter()
+            .any(|r| r == "INVALID_OR_REUSED_GLOBAL_JOB_ID"));
+    }
+
+    #[test]
+    fn unique_jobs_across_workflows_remain_admissible() {
+        let mut e = evidence();
+        let mut extra = workflow(2, &"c".repeat(40), "completed", Some("success"));
+        extra.name = "unrelated-workflow".into();
+        e.workflow_runs.push(extra);
+        assert_eq!(
+            validate(&candidate(), &e, &policy()).status,
+            QualificationStatus::Qualified
+        );
     }
 
     #[test]

@@ -16,7 +16,7 @@ struct Job<'a> {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Origin { Source, AuthorizedPrivateMirror }
+enum Origin { Source, PrivateMirror }
 
 struct Candidate<'a> {
     head: &'a str,
@@ -32,6 +32,7 @@ struct Receipt<'a> {
     base: &'a str,
     origin: Origin,
     authenticated: bool,
+    mirror_authorized: bool, // independently checked destination grant, not a caller-selected origin label
     independent_review: bool,
     jobs: &'a [Job<'a>],
 }
@@ -54,6 +55,9 @@ fn qualify(c: &Candidate<'_>, r: &Receipt<'_>) -> Decision {
     }
     if matches!(r.origin, Origin::Source) && r.checkout != c.head {
         return Decision::Stale;
+    }
+    if matches!(r.origin, Origin::PrivateMirror) && !r.mirror_authorized {
+        return Decision::Invalid;
     }
     let required: HashSet<&str> = c.required.iter().copied().collect();
     if required.is_empty() || required.len() != c.required.len()
@@ -94,7 +98,7 @@ mod tests {
     }
     fn receipt<'a>(jobs: &'a [Job<'a>]) -> Receipt<'a> {
         Receipt { claimed_head:HEAD, checkout:HEAD, tree:TREE, base:BASE,
-            origin:Origin::Source, authenticated:true, independent_review:true, jobs }
+            origin:Origin::Source, authenticated:true, mirror_authorized:false, independent_review:true, jobs }
     }
     #[test]
     fn source_and_authorized_same_tree_mirror() {
@@ -104,7 +108,9 @@ mod tests {
         let mut r = receipt(&mir);
         r.checkout = MIRROR;
         assert_eq!(qualify(&candidate(), &r), Decision::Stale);
-        r.origin = Origin::AuthorizedPrivateMirror;
+        r.origin = Origin::PrivateMirror;
+        assert_eq!(qualify(&candidate(), &r), Decision::Invalid);
+        r.mirror_authorized = true;
         assert_eq!(qualify(&candidate(), &r), Decision::QualifiedModel);
         r.tree = BASE;
         assert_eq!(qualify(&candidate(), &r), Decision::Stale);

@@ -55,7 +55,9 @@ impl QualificationReceipt {
         }
         if !matches!(self.workflow_run_id, Some(id) if id > 0)
             || !self.evidence_url.as_deref().is_some_and(|url| {
-                url.starts_with("https://") && url.len() > 8 && !url.chars().any(char::is_whitespace)
+                url.starts_with("https://")
+                    && url.len() > 8
+                    && !url.chars().any(char::is_whitespace)
             })
         {
             return Err(ReceiptError::MissingProvenance);
@@ -134,10 +136,16 @@ mod tests {
     fn empty_provenance_blocks() {
         let mut x = r();
         x.workflow_run_id = Some(0);
-        assert_eq!(x.validate_for(&x.expected_head_sha), Err(ReceiptError::MissingProvenance));
+        assert_eq!(
+            x.validate_for(&x.expected_head_sha),
+            Err(ReceiptError::MissingProvenance)
+        );
         x.workflow_run_id = Some(2);
         x.evidence_url = Some(" ".into());
-        assert_eq!(x.validate_for(&x.expected_head_sha), Err(ReceiptError::MissingProvenance));
+        assert_eq!(
+            x.validate_for(&x.expected_head_sha),
+            Err(ReceiptError::MissingProvenance)
+        );
     }
     #[test]
     fn executed_sha_required() {
