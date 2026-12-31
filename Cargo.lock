@@ -1219,6 +1219,7 @@ dependencies = [
 name = "staging-materializer"
 version = "0.1.0"
 dependencies = [
+ "atto-integration-core",
  "serde",
  "serde_json",
  "sha2",
@@ -1237,6 +1238,7 @@ dependencies = [
 name = "staging-synthesizer"
 version = "0.1.0"
 dependencies = [
+ "atto-integration-core",
  "serde",
  "serde_json",
  "sha2",
