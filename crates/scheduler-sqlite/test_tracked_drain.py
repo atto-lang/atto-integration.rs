@@ -4,7 +4,7 @@ from test_worker_registry import initialize
 from test_cancellation_protocol import connect, execute
 from test_expiry_quarantine import SQL
 
-CHECK = "SELECT count(*)=5 FROM sqlite_schema WHERE type='trigger' AND name IN ('scheduler_drain_guard','cancel_quarantine','quarantine_stale_release','worker_replacement_guard','worker_launch_intent_guard')"
+CHECK = SQL['tracked_drain_schema']
 
 
 def poll(db):
@@ -68,5 +68,51 @@ def main():
     print(dict(histories=histories,transitions=operations,tracked_polls=polls,lease_only_false_zeros=false_zeros))
 
 
+def schema_controls():
+    """Each real optional trigger is required; failed polls must not reap."""
+    db = connect(); token = initialize(db)
+    db.executescript(SQL['worker_launch_gate'])
+    assert execute(db, 'register_worker', token)
+    db.execute(SQL['drain'])
+    assert poll(db) == (1, 1, 0)
+    names = (
+        'scheduler_drain_guard',
+        'cancel_request_guard',
+        'cancel_ack_guard',
+        'cancel_request_no_update',
+        'cancel_request_no_delete',
+        'cancel_ack_no_update',
+        'cancel_ack_no_delete',
+        'cancel_quarantine',
+        'cancel_receipt_guard',
+        'cancel_ack_release',
+        'quarantine_stale_release',
+        'worker_claim_guard',
+        'worker_cleanup_guard',
+        'worker_claim_no_update',
+        'worker_claim_no_delete',
+        'worker_cleanup_no_update',
+        'worker_cleanup_no_delete',
+        'worker_replacement_guard',
+        'worker_receipt_guard',
+        'worker_ack_guard',
+        'worker_launch_intent_guard',
+        'worker_launch_intent_no_update',
+        'worker_launch_intent_no_delete',
+    )
+    for name in names:
+        db.execute('SAVEPOINT missing_guard')
+        db.execute('DROP TRIGGER ' + name)
+        db.execute('UPDATE clock SET now=2')
+        assert poll(db) is None, name
+        assert db.execute(SQL['tracked_drain_status']).fetchone() == (1, 1, 0), name
+        db.execute('ROLLBACK TO missing_guard')
+        db.execute('RELEASE missing_guard')
+        assert poll(db) == (1, 1, 0), name
+    db.close()
+    print(dict(missing_real_trigger_controls=len(names)))
+
+
 if __name__ == '__main__':
     main()
+    schema_controls()

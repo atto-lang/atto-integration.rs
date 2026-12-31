@@ -33,7 +33,9 @@ pub struct OwnedWorker {
 /// A denied authorization rolls back the registration; a failed/uncertain commit
 /// is never permission to spawn. No reaping or external I/O inside this transaction.
 fn prepare_launch(scheduler: &mut Scheduler, lease: &Lease) -> rusqlite::Result<bool> {
-    let tx = scheduler.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let tx = scheduler
+        .db
+        .transaction_with_behavior(TransactionBehavior::Immediate)?;
     let enabled: bool = tx.query_row(
         "SELECT count(*)=4 FROM sqlite_schema WHERE type='trigger' AND name IN ('cancel_quarantine','quarantine_stale_release','worker_replacement_guard','worker_launch_intent_guard')",
         [], |r| r.get(0),
@@ -43,10 +45,14 @@ fn prepare_launch(scheduler: &mut Scheduler, lease: &Lease) -> rusqlite::Result<
         return Ok(false);
     }
     let l = lease;
-    if tx.execute(include_str!("sql/register_worker.sql"),
-        params![l.train,l.owner,l.fence,l.generation,l.manifest,l.nonce])? != 1
-        || tx.execute(include_str!("sql/authorize_worker_launch.sql"),
-        params![l.train,l.owner,l.fence,l.generation,l.manifest,l.nonce])? != 1
+    if tx.execute(
+        include_str!("sql/register_worker.sql"),
+        params![l.train, l.owner, l.fence, l.generation, l.manifest, l.nonce],
+    )? != 1
+        || tx.execute(
+            include_str!("sql/authorize_worker_launch.sql"),
+            params![l.train, l.owner, l.fence, l.generation, l.manifest, l.nonce],
+        )? != 1
     {
         tx.rollback()?;
         return Ok(false);
@@ -72,8 +78,12 @@ impl OwnedWorker {
         }
         let child = command.stdin(Stdio::piped()).spawn()?;
         Ok(Some(Self {
-            lease: lease.clone(), child, deadline: None, exit: None,
-            kill_sent: false, acknowledged: false,
+            lease: lease.clone(),
+            child,
+            deadline: None,
+            exit: None,
+            kill_sent: false,
+            acknowledged: false,
         }))
     }
 
@@ -84,21 +94,36 @@ impl OwnedWorker {
         if child.stdin.is_none() {
             return Err(child);
         }
-        Ok(Self { lease, child, deadline: None, exit: None, kill_sent: false, acknowledged: false })
+        Ok(Self {
+            lease,
+            child,
+            deadline: None,
+            exit: None,
+            kill_sent: false,
+            acknowledged: false,
+        })
     }
 
     /// Persist the request before closing stdin. Reaping and the pending-request
     /// check share the same write transaction, including already expired leases.
     /// A false result leaves the child owned but does not authorize acknowledgement.
-    pub fn begin_stop(&mut self, scheduler: &mut Scheduler, grace: Duration) -> rusqlite::Result<bool> {
+    pub fn begin_stop(
+        &mut self,
+        scheduler: &mut Scheduler,
+        grace: Duration,
+    ) -> rusqlite::Result<bool> {
         if self.acknowledged {
             return Ok(false);
         }
         if self.deadline.is_some() {
             return Ok(true);
         }
-        let deadline = Instant::now().checked_add(grace).ok_or(rusqlite::Error::InvalidQuery)?;
-        let tx = scheduler.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let deadline = Instant::now()
+            .checked_add(grace)
+            .ok_or(rusqlite::Error::InvalidQuery)?;
+        let tx = scheduler
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let enabled: bool = tx.query_row(
             "SELECT count(*)=2 FROM sqlite_schema WHERE type='trigger' AND name IN ('cancel_quarantine','quarantine_stale_release')",
             [], |r| r.get(0),
@@ -108,8 +133,10 @@ impl OwnedWorker {
         }
         tx.execute(REAP, [])?;
         let l = &self.lease;
-        tx.execute(include_str!("sql/request_cancellation.sql"),
-            params![l.train,l.owner,l.fence,l.generation,l.manifest,l.nonce])?;
+        tx.execute(
+            include_str!("sql/request_cancellation.sql"),
+            params![l.train, l.owner, l.fence, l.generation, l.manifest, l.nonce],
+        )?;
         let pending: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pending_cancellation WHERE train_id=?1 AND owner=?2 AND fence=?3 AND generation=?4 AND manifest=?5 AND nonce=?6)",
             params![l.train,l.owner,l.fence,l.generation,l.manifest,l.nonce], |r| r.get(0),
@@ -161,7 +188,9 @@ impl OwnedWorker {
         if self.acknowledged || self.deadline.is_none() || self.exit.is_none() {
             return Ok(false);
         }
-        let Some(guard) = probe()? else { return Ok(false); };
+        let Some(guard) = probe()? else {
+            return Ok(false);
+        };
         // A guarded cleanup observation and cancellation acknowledgement must
         // either both commit or neither commit. An absent request cannot consume
         // a registered worker claim. The guard stays held through commit/rollback.
@@ -172,11 +201,15 @@ impl OwnedWorker {
         )?;
         let l = &self.lease;
         if registry {
-            tx.execute(include_str!("sql/confirm_worker_cleanup.sql"),
-                params![l.train,l.owner,l.fence,l.generation,l.manifest,l.nonce])?;
+            tx.execute(
+                include_str!("sql/confirm_worker_cleanup.sql"),
+                params![l.train, l.owner, l.fence, l.generation, l.manifest, l.nonce],
+            )?;
         }
-        let accepted = tx.execute(include_str!("sql/ack_cancellation.sql"),
-            params![l.train,l.owner,l.fence,l.generation,l.manifest,l.nonce])? == 1;
+        let accepted = tx.execute(
+            include_str!("sql/ack_cancellation.sql"),
+            params![l.train, l.owner, l.fence, l.generation, l.manifest, l.nonce],
+        )? == 1;
         if accepted {
             tx.commit()?;
             self.acknowledged = true;
@@ -200,7 +233,9 @@ mod tests {
 
     #[test]
     fn fixture_child() {
-        let Ok(mode) = std::env::var("ATTO_OWNED_CHILD_FIXTURE") else { return; };
+        let Ok(mode) = std::env::var("ATTO_OWNED_CHILD_FIXTURE") else {
+            return;
+        };
         if mode == "graceful" {
             let mut data = Vec::new();
             io::stdin().read_to_end(&mut data).unwrap();
@@ -211,9 +246,16 @@ mod tests {
 
     #[test]
     fn atomic_launch_denial_does_not_leave_claim() {
-        let mut s = Scheduler::create(":memory:", &[Candidate {
-            id: 1, repository: 1, manifest: [1;32], parents: vec![],
-        }]).unwrap();
+        let mut s = Scheduler::create(
+            ":memory:",
+            &[Candidate {
+                id: 1,
+                repository: 1,
+                manifest: [1; 32],
+                parents: vec![],
+            }],
+        )
+        .unwrap();
         let lease = s.acquire(1, "worker", 5).unwrap().unwrap();
         assert!(!prepare_launch(&mut s, &lease).unwrap());
         s.enable_cancellation_protocol().unwrap();
@@ -223,34 +265,61 @@ mod tests {
         s.db.execute_batch("CREATE TRIGGER inject_launch_failure BEFORE INSERT ON worker_launch_intent BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
         assert!(prepare_launch(&mut s, &lease).is_err());
         assert_eq!(s.pending_workers().unwrap(), 0);
-        s.db.execute_batch("DROP TRIGGER inject_launch_failure;").unwrap();
+        s.db.execute_batch("DROP TRIGGER inject_launch_failure;")
+            .unwrap();
         s.begin_drain().unwrap();
         assert!(!prepare_launch(&mut s, &lease).unwrap());
         assert_eq!(s.pending_workers().unwrap(), 0);
-        let count: i64 = s.db.query_row("SELECT count(*) FROM worker_claim", [], |r| r.get(0)).unwrap();
+        let count: i64 =
+            s.db.query_row("SELECT count(*) FROM worker_claim", [], |r| r.get(0))
+                .unwrap();
         assert_eq!(count, 0);
     }
 
     #[test]
     fn owned_child_stop_requires_exit_and_cleanup_guard() {
         for mode in ["graceful", "forced"] {
-            let mut s = Scheduler::create(":memory:", &[
-                Candidate { id: 1, repository: 1, manifest: [1;32], parents: vec![] },
-                Candidate { id: 2, repository: 1, manifest: [2;32], parents: vec![] },
-            ]).unwrap();
+            let mut s = Scheduler::create(
+                ":memory:",
+                &[
+                    Candidate {
+                        id: 1,
+                        repository: 1,
+                        manifest: [1; 32],
+                        parents: vec![],
+                    },
+                    Candidate {
+                        id: 2,
+                        repository: 1,
+                        manifest: [2; 32],
+                        parents: vec![],
+                    },
+                ],
+            )
+            .unwrap();
             s.enable_cancellation_protocol().unwrap();
             s.enable_expiry_quarantine().unwrap();
             s.enable_worker_registry().unwrap();
             s.enable_worker_launch_gate().unwrap();
             let lease = s.acquire(1, "worker", 5).unwrap().unwrap();
             let mut command = Command::new(std::env::current_exe().unwrap());
-            command.args(["--exact","supervisor::tests::fixture_child","--nocapture"])
+            command
+                .args(["--exact", "supervisor::tests::fixture_child", "--nocapture"])
                 .env("ATTO_OWNED_CHILD_FIXTURE", mode)
-                .stdout(Stdio::null()).stderr(Stdio::null());
-            let mut w = OwnedWorker::spawn_registered(&mut s, &lease, &mut command).unwrap().unwrap();
-            assert!(OwnedWorker::spawn_registered(&mut s, &lease, &mut command).unwrap().is_none());
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let mut w = OwnedWorker::spawn_registered(&mut s, &lease, &mut command)
+                .unwrap()
+                .unwrap();
+            assert!(OwnedWorker::spawn_registered(&mut s, &lease, &mut command)
+                .unwrap()
+                .is_none());
             assert_eq!(w.poll_stop().unwrap(), StopProgress::NotRequested);
-            let grace = if mode == "graceful" { Duration::from_secs(2) } else { Duration::ZERO };
+            let grace = if mode == "graceful" {
+                Duration::from_secs(2)
+            } else {
+                Duration::ZERO
+            };
             assert!(w.begin_stop(&mut s, grace).unwrap());
             assert!(!w.try_acknowledge(&s, || Ok(Some(()))).unwrap());
             assert!(s.acquire(2, "worker", 2).unwrap().is_none());
