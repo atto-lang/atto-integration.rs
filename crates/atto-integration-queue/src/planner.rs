@@ -18,7 +18,9 @@ impl std::fmt::Display for PlanError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidBatchSize => write!(f, "batch size must be greater than zero"),
-            Self::BatchSizeTooLarge(size) => write!(f, "batch size {size} exceeds the maximum of 15"),
+            Self::BatchSizeTooLarge(size) => {
+                write!(f, "batch size {size} exceeds the maximum of 15")
+            }
             Self::Manifest(error) => write!(f, "invalid manifest: {error}"),
         }
     }
@@ -27,7 +29,9 @@ impl std::fmt::Display for PlanError {
 impl std::error::Error for PlanError {}
 
 impl From<ManifestError> for PlanError {
-    fn from(value: ManifestError) -> Self { Self::Manifest(value) }
+    fn from(value: ManifestError) -> Self {
+        Self::Manifest(value)
+    }
 }
 
 /// Produce deterministic, dependency-respecting chunks.
@@ -44,7 +48,10 @@ pub fn plan_batches(manifest: &Manifest, batch_size: usize) -> Result<Plan, Plan
     }
     manifest.validate()?;
     let ordered_candidate_ids = manifest.topological_order()?;
-    let batches = ordered_candidate_ids.chunks(batch_size).map(|c| c.to_vec()).collect();
+    let batches = ordered_candidate_ids
+        .chunks(batch_size)
+        .map(|c| c.to_vec())
+        .collect();
 
     Ok(Plan {
         batch_id: manifest.batch_id.clone(),
