@@ -95,9 +95,13 @@ impl OwnedWorker {
         if !prepare_launch(scheduler, lease)? {
             return Ok(None);
         }
-        let child = command.stdin(Stdio::piped()).spawn().map_err(|source| UnresolvedLaunch {
-            lease: lease.clone(), source,
-        })?;
+        let child = command
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|source| UnresolvedLaunch {
+                lease: lease.clone(),
+                source,
+            })?;
         Ok(Some(Self {
             lease: lease.clone(),
             child,
@@ -299,9 +303,16 @@ mod tests {
 
     #[test]
     fn failed_spawn_retains_permit_and_exact_identity() {
-        let mut s = Scheduler::create(":memory:", &[Candidate {
-            id: 1, repository: 1, manifest: [1;32], parents: vec![],
-        }]).unwrap();
+        let mut s = Scheduler::create(
+            ":memory:",
+            &[Candidate {
+                id: 1,
+                repository: 1,
+                manifest: [1; 32],
+                parents: vec![],
+            }],
+        )
+        .unwrap();
         s.enable_cancellation_protocol().unwrap();
         s.enable_expiry_quarantine().unwrap();
         s.enable_worker_registry().unwrap();
@@ -313,10 +324,17 @@ mod tests {
             Err(error) => error,
             Ok(_) => panic!("expected spawn failure"),
         };
-        let unresolved = failure.downcast_ref::<UnresolvedLaunch>().expect("typed launch error");
+        let unresolved = failure
+            .downcast_ref::<UnresolvedLaunch>()
+            .expect("typed launch error");
         assert_eq!(unresolved.lease, lease);
         assert_eq!(s.pending_workers().unwrap(), 1);
-        assert_eq!(s.db.query_row("SELECT count(*) FROM worker_launch_intent", [], |r| r.get::<_,i64>(0)).unwrap(), 1);
+        assert_eq!(
+            s.db.query_row("SELECT count(*) FROM worker_launch_intent", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
         assert!(!s.authorize_worker_launch(&lease).unwrap());
         s.begin_drain().unwrap();
         assert!(!s.abandon_unpermitted_worker(&lease).unwrap());
@@ -328,7 +346,12 @@ mod tests {
             }
             other => panic!("expected worker cleanup trigger denial, got {other:?}"),
         }
-        assert_eq!(s.db.query_row("SELECT count(*) FROM cancel_ack", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
+        assert_eq!(
+            s.db.query_row("SELECT count(*) FROM cancel_ack", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
         let status = s.poll_tracked_drain().unwrap();
         assert_eq!(status.pending_workers, 1);
         assert_eq!(status.pending_cancellations, 1);

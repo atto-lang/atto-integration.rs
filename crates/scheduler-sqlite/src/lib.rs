@@ -499,9 +499,20 @@ impl Scheduler {
     /// worker may bypass the gate. Authorized or ambiguous launches are denied.
     /// This does not release the lease or acknowledge cancellation.
     pub fn abandon_unpermitted_worker(&mut self, lease: &Lease) -> Result<bool> {
-        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let accepted = tx.execute(include_str!("sql/abandon_unpermitted_worker.sql"),
-            params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce])? == 1;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let accepted = tx.execute(
+            include_str!("sql/abandon_unpermitted_worker.sql"),
+            params![
+                lease.train,
+                lease.owner,
+                lease.fence,
+                lease.generation,
+                lease.manifest,
+                lease.nonce
+            ],
+        )? == 1;
         tx.commit()?;
         Ok(accepted)
     }
@@ -1142,10 +1153,24 @@ mod tests {
     }
     #[test]
     fn unpermitted_drain_claim_retirement_preserves_authorized_worker_debt() {
-        let mut s = Scheduler::create(":memory:", &[
-            Candidate { id: 1, repository: 1, manifest: [1;32], parents: vec![] },
-            Candidate { id: 2, repository: 2, manifest: [2;32], parents: vec![] },
-        ]).unwrap();
+        let mut s = Scheduler::create(
+            ":memory:",
+            &[
+                Candidate {
+                    id: 1,
+                    repository: 1,
+                    manifest: [1; 32],
+                    parents: vec![],
+                },
+                Candidate {
+                    id: 2,
+                    repository: 2,
+                    manifest: [2; 32],
+                    parents: vec![],
+                },
+            ],
+        )
+        .unwrap();
         s.enable_cancellation_protocol().unwrap();
         s.enable_expiry_quarantine().unwrap();
         s.enable_worker_registry().unwrap();
@@ -1159,14 +1184,21 @@ mod tests {
         s.begin_drain().unwrap();
         assert!(s.request_cancellation(&a).unwrap());
         let mut wrong = a.clone();
-        wrong.nonce = vec![7;32];
+        wrong.nonce = vec![7; 32];
         assert!(!s.abandon_unpermitted_worker(&wrong).unwrap());
         assert!(!s.abandon_unpermitted_worker(&b).unwrap());
         assert!(s.abandon_unpermitted_worker(&a).unwrap());
         assert!(!s.abandon_unpermitted_worker(&a).unwrap());
         assert!(!s.authorize_worker_launch(&a).unwrap());
         let status = s.poll_tracked_drain().unwrap();
-        assert_eq!(status, TrackedDrainStatus { running_leases: 2, pending_workers: 1, pending_cancellations: 1 });
+        assert_eq!(
+            status,
+            TrackedDrainStatus {
+                running_leases: 2,
+                pending_workers: 1,
+                pending_cancellations: 1
+            }
+        );
         assert!(s.acknowledge_cancellation(&a).unwrap());
         assert!(!s.poll_tracked_drain().unwrap().locally_quiescent());
         assert_eq!(s.pending_workers().unwrap(), 1);
