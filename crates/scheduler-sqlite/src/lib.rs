@@ -1,7 +1,11 @@
 //! Candidate local scheduler adapter. No authenticated CI or remote promotion API.
 pub mod supervisor;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Result, TransactionBehavior};
-use std::{collections::{BTreeMap, BTreeSet}, path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    time::Duration,
+};
 
 /// One serialized snapshot of tracked local drain obligations. Counts can overlap.
 /// Zero debt is not proof of external exit, resource cleanup or restored-copy safety.
@@ -45,10 +49,29 @@ pub struct Candidate {
     pub parents: Vec<i64>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Lease { pub train: i64, pub owner: String, pub fence: i64, pub generation: i64, pub manifest: Vec<u8>, pub nonce: Vec<u8> }
+pub struct Lease {
+    pub train: i64,
+    pub owner: String,
+    pub fence: i64,
+    pub generation: i64,
+    pub manifest: Vec<u8>,
+    pub nonce: Vec<u8>,
+}
 #[derive(Debug, Clone, Copy)]
-pub enum FixtureVerdict { Pass, TestFail, Infrastructure }
-impl FixtureVerdict { fn as_str(self) -> &'static str { match self { Self::Pass=>"pass", Self::TestFail=>"test_fail", Self::Infrastructure=>"infra" } } }
+pub enum FixtureVerdict {
+    Pass,
+    TestFail,
+    Infrastructure,
+}
+impl FixtureVerdict {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::TestFail => "test_fail",
+            Self::Infrastructure => "infra",
+        }
+    }
+}
 
 /// Unauthenticated advisory observation supplied by a trusted collector.
 /// All IDs, digests and sequencing must be independently verified before use.
@@ -75,7 +98,13 @@ pub struct CacheObservation {
     pub negative_controls: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ObservationStatus { Pass, Fail, NotExecuted, Pending, Revoked }
+pub enum ObservationStatus {
+    Pass,
+    Fail,
+    NotExecuted,
+    Pending,
+    Revoked,
+}
 impl ObservationStatus {
     fn as_str(self) -> &'static str {
         match self {
@@ -87,7 +116,9 @@ impl ObservationStatus {
         }
     }
 }
-pub struct Scheduler { db: Connection }
+pub struct Scheduler {
+    db: Connection,
+}
 impl Scheduler {
     pub fn create(path: impl AsRef<Path>, batch: &[Candidate]) -> Result<Self> {
         validate(batch)?;
@@ -96,9 +127,17 @@ impl Scheduler {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(SCHEMA)?;
         let repos: BTreeSet<_> = batch.iter().map(|t| t.repository).collect();
-        for repo in repos { tx.execute("INSERT INTO repo VALUES(?1,1)", [repo])?; }
-        for t in batch { tx.execute("INSERT INTO train(id,repo,manifest,state,attempts,ready,fence) VALUES(?1,?2,?3,'queued',0,0,0)", params![t.id,t.repository,&t.manifest[..]])?; }
-        for t in batch { for parent in &t.parents { tx.execute("INSERT INTO dep VALUES(?1,?2)", params![t.id,parent])?; } }
+        for repo in repos {
+            tx.execute("INSERT INTO repo VALUES(?1,1)", [repo])?;
+        }
+        for t in batch {
+            tx.execute("INSERT INTO train(id,repo,manifest,state,attempts,ready,fence) VALUES(?1,?2,?3,'queued',0,0,0)", params![t.id,t.repository,&t.manifest[..]])?;
+        }
+        for t in batch {
+            for parent in &t.parents {
+                tx.execute("INSERT INTO dep VALUES(?1,?2)", params![t.id, parent])?;
+            }
+        }
         tx.execute_batch(SEAL)?;
         tx.execute_batch(DEADLINE_GUARDS)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -108,8 +147,10 @@ impl Scheduler {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         configure(&db)?;
-        let version: i64 = db.pragma_query_value(None,"user_version",|r|r.get(0))?;
-        if version != SCHEMA_VERSION { return Err(rusqlite::Error::InvalidQuery); }
+        let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version != SCHEMA_VERSION {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
         Ok(Self { db })
     }
     /// Explicit upgrade of a trusted v2 database. Stop all old clients and
@@ -126,16 +167,23 @@ impl Scheduler {
     /// Historical local completion is not fresh qualification or remote publication.
     pub fn open_restored(path: impl AsRef<Path>) -> Result<Self> {
         let mut scheduler = Self::open(path)?;
-        let tx = scheduler.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = scheduler
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(RESTORE, [])?;
         tx.execute(REAP, [])?;
         tx.commit()?;
         Ok(scheduler)
     }
     pub fn tick(&self, now: i64) -> Result<bool> {
-        if !(0..=CLOCK_MAX).contains(&now) { return Err(rusqlite::Error::InvalidQuery); }
+        if !(0..=CLOCK_MAX).contains(&now) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
         if now != CLOCK_MAX {
-            return Ok(self.db.execute("UPDATE clock SET now=?1 WHERE id=1 AND now<=?1", [now])? == 1);
+            return Ok(self
+                .db
+                .execute("UPDATE clock SET now=?1 WHERE id=1 AND now<=?1", [now])?
+                == 1);
         }
         // The horizon is terminal: reclaim expired leases in the same transaction
         // as the final clock advance, preserving retry and failure classifications.
@@ -150,16 +198,24 @@ impl Scheduler {
     /// A terminal local clock is an operational stop, not a compiler verdict.
     /// Callers must not rewind the clock or treat queued work as qualified.
     pub fn clock_exhausted(&self) -> Result<bool> {
-        self.db.query_row("SELECT now FROM clock WHERE id=1", [], |row| {
-            Ok(row.get::<_, i64>(0)? == CLOCK_MAX)
-        })
+        self.db
+            .query_row("SELECT now FROM clock WHERE id=1", [], |row| {
+                Ok(row.get::<_, i64>(0)? == CLOCK_MAX)
+            })
     }
     pub fn invalidate(&self, repo: i64) -> Result<bool> {
-        Ok(self.db.execute("UPDATE repo SET generation=generation+1 WHERE id=?1 AND generation<9007199254740000", [repo])? == 1)
+        Ok(self.db.execute(
+            "UPDATE repo SET generation=generation+1 WHERE id=?1 AND generation<9007199254740000",
+            [repo],
+        )? == 1)
     }
     pub fn acquire(&mut self, train: i64, owner: &str, ttl: i64) -> Result<Option<Lease>> {
-        if owner.is_empty() || !(1..=1000).contains(&ttl) { return Err(rusqlite::Error::InvalidQuery); }
-        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if owner.is_empty() || !(1..=1000).contains(&ttl) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(REAP, [])?;
         // Commit reaping and any generated cleanup request even if this repository
         // is quarantined. Attempting the guarded UPDATE would otherwise roll back
@@ -180,22 +236,52 @@ impl Scheduler {
                 return Ok(None);
             }
         }
-        let lease = tx.query_row(ACQUIRE, params![train,owner,ttl], |r| Ok(Lease { train, owner: owner.into(), fence:r.get(0)?, generation:r.get(1)?, manifest:r.get(2)?, nonce:r.get(3)? })).optional()?;
+        let lease = tx
+            .query_row(ACQUIRE, params![train, owner, ttl], |r| {
+                Ok(Lease {
+                    train,
+                    owner: owner.into(),
+                    fence: r.get(0)?,
+                    generation: r.get(1)?,
+                    manifest: r.get(2)?,
+                    nonce: r.get(3)?,
+                })
+            })
+            .optional()?;
         tx.commit()?;
         Ok(lease)
     }
     pub fn renew(&self, lease: &Lease, ttl: i64) -> Result<bool> {
-        if !(1..=1000).contains(&ttl) { return Err(rusqlite::Error::InvalidQuery); }
-        Ok(self.db.execute(RENEW,params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce,ttl])? == 1)
+        if !(1..=1000).contains(&ttl) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        Ok(self.db.execute(
+            RENEW,
+            params![
+                lease.train,
+                lease.owner,
+                lease.fence,
+                lease.generation,
+                lease.manifest,
+                lease.nonce,
+                ttl
+            ],
+        )? == 1)
     }
     /// Persistently stop new leases and deadline extensions, then reap expired leases.
     /// This is a one-way local drain; it does not terminate external worker processes.
     /// Returns the number of remaining recorded running leases.
     pub fn begin_drain(&mut self) -> Result<i64> {
-        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(include_str!("sql/drain.sql"))?;
         tx.execute(REAP, [])?;
-        let running = tx.query_row("SELECT count(*) FROM train WHERE state='running'", [], |r| r.get(0))?;
+        let running = tx.query_row(
+            "SELECT count(*) FROM train WHERE state='running'",
+            [],
+            |r| r.get(0),
+        )?;
         tx.commit()?;
         Ok(running)
     }
@@ -208,13 +294,19 @@ impl Scheduler {
     /// Reap expired/invalidated leases and report remaining recorded active work.
     /// The caller must advance the logical clock and independently confirm worker exit.
     pub fn poll_drain(&mut self) -> Result<i64> {
-        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let draining: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='scheduler_drain_guard')", [], |r| r.get(0))?;
         if !draining {
             return Err(rusqlite::Error::InvalidQuery);
         }
         tx.execute(REAP, [])?;
-        let running = tx.query_row("SELECT count(*) FROM train WHERE state='running'", [], |r| r.get(0))?;
+        let running = tx.query_row(
+            "SELECT count(*) FROM train WHERE state='running'",
+            [],
+            |r| r.get(0),
+        )?;
         tx.commit()?;
         Ok(running)
     }
@@ -223,11 +315,13 @@ impl Scheduler {
     /// Missing extensions are an error, never an inferred zero count.
     /// Trusted schema and consistent use of registered launchers are prerequisites.
     pub fn poll_tracked_drain(&mut self) -> Result<TrackedDrainStatus> {
-        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let enabled: bool = tx.query_row(
-            "SELECT count(*)=5 FROM sqlite_schema WHERE type='trigger' AND name IN ('scheduler_drain_guard','cancel_quarantine','quarantine_stale_release','worker_replacement_guard','worker_launch_intent_guard')",
-            [], |r| r.get(0),
-        )?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let enabled: bool =
+            tx.query_row(include_str!("sql/tracked_drain_schema.sql"), [], |r| {
+                r.get(0)
+            })?;
         if !enabled {
             return Err(rusqlite::Error::InvalidQuery);
         }
@@ -246,13 +340,24 @@ impl Scheduler {
     /// its worker has stopped using resources. Preserves attempts and retry backoff.
     /// Does not signal the worker, authenticate its acknowledgement, or create a verdict.
     pub fn release_cancelled_lease(&self, lease: &Lease) -> Result<bool> {
-        Ok(self.db.execute(include_str!("sql/cancel.sql"),
-            params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce])? == 1)
+        Ok(self.db.execute(
+            include_str!("sql/cancel.sql"),
+            params![
+                lease.train,
+                lease.owner,
+                lease.fence,
+                lease.generation,
+                lease.manifest,
+                lease.nonce
+            ],
+        )? == 1)
     }
     /// Install the optional durable cancellation protocol in an immediate transaction.
     /// Repeated installation errors. Trusted writers and worker cleanup remain external.
     pub fn enable_cancellation_protocol(&mut self) -> Result<()> {
-        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(include_str!("sql/cancellation_protocol.sql"))?;
         tx.commit()?;
         Ok(())
@@ -261,7 +366,9 @@ impl Scheduler {
     /// Requires the cancellation protocol. Cannot recover identities already reaped.
     /// Installation and initial stale-lease sweep are one transaction.
     pub fn enable_expiry_quarantine(&mut self) -> Result<()> {
-        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(include_str!("sql/expiry_quarantine.sql"))?;
         tx.execute(REAP, [])?;
         tx.commit()?;
@@ -270,8 +377,17 @@ impl Scheduler {
     /// Record an exact live lease cancellation request and quarantine its repository.
     /// New acquisitions, renewal and settlement are fenced by persistent SQL triggers.
     pub fn request_cancellation(&self, lease: &Lease) -> Result<bool> {
-        Ok(self.db.execute(include_str!("sql/request_cancellation.sql"),
-            params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce])? == 1)
+        Ok(self.db.execute(
+            include_str!("sql/request_cancellation.sql"),
+            params![
+                lease.train,
+                lease.owner,
+                lease.fence,
+                lease.generation,
+                lease.manifest,
+                lease.nonce
+            ],
+        )? == 1)
     }
     /// Worker poll: an exact outstanding request, even after expiry or invalidation.
     pub fn cancellation_requested(&self, lease: &Lease) -> Result<bool> {
@@ -281,13 +397,24 @@ impl Scheduler {
     /// Trusted acknowledgement only after actual worker cleanup. Atomically records
     /// acknowledgement and releases any still-recorded matching lease. No verdict.
     pub fn acknowledge_cancellation(&self, lease: &Lease) -> Result<bool> {
-        Ok(self.db.execute(include_str!("sql/ack_cancellation.sql"),
-            params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce])? == 1)
+        Ok(self.db.execute(
+            include_str!("sql/ack_cancellation.sql"),
+            params![
+                lease.train,
+                lease.owner,
+                lease.fence,
+                lease.generation,
+                lease.manifest,
+                lease.nonce
+            ],
+        )? == 1)
     }
     /// Install the optional pre-launch registry on a trusted database with both
     /// cancellation extensions enabled. Existing unregistered workers are not covered.
     pub fn enable_worker_registry(&mut self) -> Result<()> {
-        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let enabled: bool = tx.query_row("SELECT count(*)=2 FROM sqlite_schema WHERE type='trigger' AND name IN ('cancel_quarantine','quarantine_stale_release')", [], |r| r.get(0))?;
         if !enabled {
             return Err(rusqlite::Error::InvalidQuery);
@@ -300,12 +427,17 @@ impl Scheduler {
     /// Existing claims cannot establish whether a worker already launched; enable only
     /// with a quiescent, independently reconciled registry before using gated launchers.
     pub fn enable_worker_launch_gate(&mut self) -> Result<()> {
-        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let registry: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='worker_replacement_guard')", [], |r| r.get(0))?;
         if !registry {
             return Err(rusqlite::Error::InvalidQuery);
         }
-        let pending: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM pending_worker)", [], |r| r.get(0))?;
+        let pending: bool =
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM pending_worker)", [], |r| {
+                r.get(0)
+            })?;
         if pending {
             return Err(rusqlite::Error::InvalidQuery);
         }
@@ -318,21 +450,48 @@ impl Scheduler {
     /// spawn; a crash or ambiguous launch must retain the claim until reconciliation.
     /// This cannot atomically couple a SQLite commit to an external process launch.
     pub fn authorize_worker_launch(&self, lease: &Lease) -> Result<bool> {
-        Ok(self.db.execute(include_str!("sql/authorize_worker_launch.sql"),
-            params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce])? == 1)
+        Ok(self.db.execute(
+            include_str!("sql/authorize_worker_launch.sql"),
+            params![
+                lease.train,
+                lease.owner,
+                lease.fence,
+                lease.generation,
+                lease.manifest,
+                lease.nonce
+            ],
+        )? == 1)
     }
     /// Reserve an exact active lease BEFORE launching its worker. A successful
     /// registration is single-use; a failed or uncertain launch needs reconciliation.
     pub fn register_worker(&self, lease: &Lease) -> Result<bool> {
-        Ok(self.db.execute(include_str!("sql/register_worker.sql"),
-            params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce])? == 1)
+        Ok(self.db.execute(
+            include_str!("sql/register_worker.sql"),
+            params![
+                lease.train,
+                lease.owner,
+                lease.fence,
+                lease.generation,
+                lease.manifest,
+                lease.nonce
+            ],
+        )? == 1)
     }
     /// Trusted caller: record confirmed exit and cleanup (or proof no launch occurred).
     /// Must not be used merely because a lease expired or a supervisor disappeared.
     /// Once recorded, never launch another worker using that lease.
     pub fn confirm_worker_cleanup(&self, lease: &Lease) -> Result<bool> {
-        Ok(self.db.execute(include_str!("sql/confirm_worker_cleanup.sql"),
-            params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce])? == 1)
+        Ok(self.db.execute(
+            include_str!("sql/confirm_worker_cleanup.sql"),
+            params![
+                lease.train,
+                lease.owner,
+                lease.fence,
+                lease.generation,
+                lease.manifest,
+                lease.nonce
+            ],
+        )? == 1)
     }
     /// During drain only, retire an exact registered claim that never received
     /// a durable launch permit. Requires a trusted, reconciled launch gate and
@@ -348,16 +507,22 @@ impl Scheduler {
     }
     /// Local durable unresolved claims, not an OS process count.
     pub fn pending_workers(&self) -> Result<i64> {
-        self.db.query_row("SELECT count(*) FROM pending_worker", [], |r| r.get(0))
+        self.db
+            .query_row("SELECT count(*) FROM pending_worker", [], |r| r.get(0))
     }
     /// Outstanding cleanup acknowledgements; zero is not proof of process exit.
     pub fn pending_cancellations(&self) -> Result<i64> {
-        self.db.query_row("SELECT count(*) FROM pending_cancellation", [], |r| r.get(0))
+        self.db
+            .query_row("SELECT count(*) FROM pending_cancellation", [], |r| {
+                r.get(0)
+            })
     }
     /// Opt-in, one-time installation on a trusted v3 database. Repeated installation
     /// fails; no automatic schema upgrade. Existing clients may invalidate generations.
     pub fn enable_cache_hints(&mut self) -> Result<()> {
-        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(CACHE_HINT_SCHEMA)?;
         tx.commit()?;
         Ok(())
@@ -368,7 +533,18 @@ impl Scheduler {
         if *digest == [0; 32] {
             return Err(rusqlite::Error::InvalidQuery);
         }
-        Ok(self.db.execute(STORE_CACHE_HINT, params![lease.train, lease.owner, lease.fence, lease.generation, lease.manifest, lease.nonce, &digest[..]])? == 1)
+        Ok(self.db.execute(
+            STORE_CACHE_HINT,
+            params![
+                lease.train,
+                lease.owner,
+                lease.fence,
+                lease.generation,
+                lease.manifest,
+                lease.nonce,
+                &digest[..]
+            ],
+        )? == 1)
     }
     /// Advisory snapshot only. A true result is neither proof of qualification
     /// nor an authorization to skip CI, settle work, or promote a candidate.
@@ -376,11 +552,25 @@ impl Scheduler {
         if *digest == [0; 32] {
             return Err(rusqlite::Error::InvalidQuery);
         }
-        self.db.query_row(LOOKUP_CACHE_HINT, params![lease.train, lease.owner, lease.fence, lease.generation, lease.manifest, lease.nonce, &digest[..]], |row| row.get(0))
+        self.db.query_row(
+            LOOKUP_CACHE_HINT,
+            params![
+                lease.train,
+                lease.owner,
+                lease.fence,
+                lease.generation,
+                lease.manifest,
+                lease.nonce,
+                &digest[..]
+            ],
+            |row| row.get(0),
+        )
     }
     /// Installs the optional observation ledger atomically; repeated installation errors.
     pub fn enable_observation_ledger(&mut self) -> Result<()> {
-        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(include_str!("sql/cache_observation.sql"))?;
         tx.commit()?;
         Ok(())
@@ -404,16 +594,51 @@ impl Scheduler {
         if o.status != ObservationStatus::Pass {
             return Ok(false);
         }
-        self.db.query_row(include_str!("sql/lookup_observation.sql"),
-            params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce,
-                o.repo,o.generation,&o.manifest[..],o.run_id,o.attempt,o.seq,
-                &o.tree,&o.head,&o.policy[..],&o.profile[..],&o.toolchain[..],&o.environment[..],
-                &o.dependencies[..],&o.harness[..],&o.workflow[..],
-                o.material_steps,o.complete_roster,o.negative_controls], |row| row.get(0))
+        self.db.query_row(
+            include_str!("sql/lookup_observation.sql"),
+            params![
+                lease.train,
+                lease.owner,
+                lease.fence,
+                lease.generation,
+                lease.manifest,
+                lease.nonce,
+                o.repo,
+                o.generation,
+                &o.manifest[..],
+                o.run_id,
+                o.attempt,
+                o.seq,
+                &o.tree,
+                &o.head,
+                &o.policy[..],
+                &o.profile[..],
+                &o.toolchain[..],
+                &o.environment[..],
+                &o.dependencies[..],
+                &o.harness[..],
+                &o.workflow[..],
+                o.material_steps,
+                o.complete_roster,
+                o.negative_controls
+            ],
+            |row| row.get(0),
+        )
     }
     /// Fixture verdicts only; not an authorization interface. SQL trigger settles atomically.
     pub fn settle_fixture(&self, lease: &Lease, kind: FixtureVerdict) -> Result<()> {
-        self.db.execute(SETTLE,params![lease.train,lease.owner,lease.fence,lease.generation,lease.manifest,lease.nonce,kind.as_str()])?;
+        self.db.execute(
+            SETTLE,
+            params![
+                lease.train,
+                lease.owner,
+                lease.fence,
+                lease.generation,
+                lease.manifest,
+                lease.nonce,
+                kind.as_str()
+            ],
+        )?;
         Ok(())
     }
 }
@@ -429,28 +654,48 @@ fn migrate_v2_connection(db: &mut Connection) -> Result<usize> {
     tx.commit()?;
     Ok(reclaimed)
 }
-fn configure(db:&Connection)->Result<()> {
+fn configure(db: &Connection) -> Result<()> {
     db.busy_timeout(Duration::from_secs(5))?;
-    db.pragma_update(None,"foreign_keys","ON")?;
-    db.pragma_update(None,"journal_mode","WAL")?;
-    db.pragma_update(None,"synchronous","FULL")?;
+    db.pragma_update(None, "foreign_keys", "ON")?;
+    db.pragma_update(None, "journal_mode", "WAL")?;
+    db.pragma_update(None, "synchronous", "FULL")?;
     Ok(())
 }
-fn validate(batch:&[Candidate])->Result<()> {
-    if batch.is_empty() || batch.len()>15 { return Err(rusqlite::Error::InvalidQuery); }
-    let ids:BTreeSet<_>=batch.iter().map(|x|x.id).collect();
-    let digests:BTreeSet<_>=batch.iter().map(|x|x.manifest).collect();
-    if ids.len()!=batch.len() || digests.len()!=batch.len() {return Err(rusqlite::Error::InvalidQuery);}
-    let mut remaining=BTreeMap::new();
+fn validate(batch: &[Candidate]) -> Result<()> {
+    if batch.is_empty() || batch.len() > 15 {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    let ids: BTreeSet<_> = batch.iter().map(|x| x.id).collect();
+    let digests: BTreeSet<_> = batch.iter().map(|x| x.manifest).collect();
+    if ids.len() != batch.len() || digests.len() != batch.len() {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    let mut remaining = BTreeMap::new();
     for t in batch {
-        let parents:BTreeSet<_>=t.parents.iter().copied().collect();
-        if t.id<=0 || t.repository<=0 || t.manifest==[0;32] || parents.len()!=t.parents.len() || parents.contains(&t.id) || !parents.is_subset(&ids) {return Err(rusqlite::Error::InvalidQuery);}
-        remaining.insert(t.id,parents);
+        let parents: BTreeSet<_> = t.parents.iter().copied().collect();
+        if t.id <= 0
+            || t.repository <= 0
+            || t.manifest == [0; 32]
+            || parents.len() != t.parents.len()
+            || parents.contains(&t.id)
+            || !parents.is_subset(&ids)
+        {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        remaining.insert(t.id, parents);
     }
     while !remaining.is_empty() {
-        let ready:BTreeSet<_>=remaining.iter().filter_map(|(id,ps)|ps.is_empty().then_some(*id)).collect();
-        if ready.is_empty() {return Err(rusqlite::Error::InvalidQuery);}
-        remaining.retain(|id,ps|{ps.retain(|p|!ready.contains(p));!ready.contains(id)});
+        let ready: BTreeSet<_> = remaining
+            .iter()
+            .filter_map(|(id, ps)| ps.is_empty().then_some(*id))
+            .collect();
+        if ready.is_empty() {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        remaining.retain(|id, ps| {
+            ps.retain(|p| !ready.contains(p));
+            !ready.contains(id)
+        });
     }
     Ok(())
 }
@@ -459,7 +704,12 @@ mod tests {
     use super::*;
     #[test]
     fn independent_databases_reject_foreign_leases() {
-        let batch = [Candidate { id: 1, repository: 1, manifest: [1;32], parents: vec![] }];
+        let batch = [Candidate {
+            id: 1,
+            repository: 1,
+            manifest: [1; 32],
+            parents: vec![],
+        }];
         let mut a = Scheduler::create(":memory:", &batch).unwrap();
         let mut b = Scheduler::create(":memory:", &batch).unwrap();
         let x = a.acquire(1, "worker", 2).unwrap().unwrap();
@@ -473,15 +723,24 @@ mod tests {
     }
     #[test]
     fn terminal_clock_reaps_expired_leases_and_reports_stop() {
-        let mut s = Scheduler::create(":memory:", &[Candidate {
-            id: 1, repository: 1, manifest: [1; 32], parents: vec![],
-        }]).unwrap();
+        let mut s = Scheduler::create(
+            ":memory:",
+            &[Candidate {
+                id: 1,
+                repository: 1,
+                manifest: [1; 32],
+                parents: vec![],
+            }],
+        )
+        .unwrap();
         assert!(!s.clock_exhausted().unwrap());
         assert!(s.tick(CLOCK_MAX - 1).unwrap());
         let lease = s.acquire(1, "worker", 1).unwrap().unwrap();
         assert!(s.tick(CLOCK_MAX).unwrap());
         assert!(s.clock_exhausted().unwrap());
-        let state: String = s.db.query_row("SELECT state FROM train WHERE id=1", [], |row| row.get(0)).unwrap();
+        let state: String =
+            s.db.query_row("SELECT state FROM train WHERE id=1", [], |row| row.get(0))
+                .unwrap();
         assert_eq!(state, "queued");
         assert!(s.settle_fixture(&lease, FixtureVerdict::Pass).is_err());
         assert!(s.acquire(1, "worker", 1).unwrap().is_none());
@@ -491,9 +750,24 @@ mod tests {
     #[test]
     fn v2_deadline_migration_preserves_valid_leases_and_receipts() {
         let batch = [
-            Candidate { id: 1, repository: 1, manifest: [1; 32], parents: vec![] },
-            Candidate { id: 2, repository: 2, manifest: [2; 32], parents: vec![] },
-            Candidate { id: 3, repository: 3, manifest: [3; 32], parents: vec![] },
+            Candidate {
+                id: 1,
+                repository: 1,
+                manifest: [1; 32],
+                parents: vec![],
+            },
+            Candidate {
+                id: 2,
+                repository: 2,
+                manifest: [2; 32],
+                parents: vec![],
+            },
+            Candidate {
+                id: 3,
+                repository: 3,
+                manifest: [3; 32],
+                parents: vec![],
+            },
         ];
         let mut s = Scheduler::create(":memory:", &batch).unwrap();
         let completed = s.acquire(3, "worker", 2).unwrap().unwrap();
@@ -501,33 +775,62 @@ mod tests {
         let invalid = s.acquire(1, "worker", 2).unwrap().unwrap();
         let valid = s.acquire(2, "worker", 2).unwrap().unwrap();
         s.db.execute_batch("DROP TRIGGER deadline_insert_guard; DROP TRIGGER deadline_update_guard; PRAGMA user_version=2;").unwrap();
-        s.db.execute("UPDATE train SET deadline=?1 WHERE id=1", [CLOCK_MAX + 1]).unwrap();
+        s.db.execute("UPDATE train SET deadline=?1 WHERE id=1", [CLOCK_MAX + 1])
+            .unwrap();
         // Force failure after reaping and after the first trigger is installed.
-        s.db.execute_batch("CREATE TRIGGER deadline_update_guard AFTER UPDATE ON train BEGIN SELECT 1; END;").unwrap();
+        s.db.execute_batch(
+            "CREATE TRIGGER deadline_update_guard AFTER UPDATE ON train BEGIN SELECT 1; END;",
+        )
+        .unwrap();
         assert!(migrate_v2_connection(&mut s.db).is_err());
-        let deadline: i64 = s.db.query_row("SELECT deadline FROM train WHERE id=1", [], |r| r.get(0)).unwrap();
+        let deadline: i64 =
+            s.db.query_row("SELECT deadline FROM train WHERE id=1", [], |r| r.get(0))
+                .unwrap();
         assert_eq!(deadline, CLOCK_MAX + 1);
-        let version: i64 = s.db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        let version: i64 =
+            s.db.pragma_query_value(None, "user_version", |r| r.get(0))
+                .unwrap();
         assert_eq!(version, 2);
-        let first_guard: i64 = s.db.query_row("SELECT count(*) FROM sqlite_master WHERE name='deadline_insert_guard'", [], |r| r.get(0)).unwrap();
+        let first_guard: i64 =
+            s.db.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name='deadline_insert_guard'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(first_guard, 0);
-        s.db.execute_batch("DROP TRIGGER deadline_update_guard;").unwrap();
+        s.db.execute_batch("DROP TRIGGER deadline_update_guard;")
+            .unwrap();
         assert_eq!(migrate_v2_connection(&mut s.db).unwrap(), 1);
         assert!(migrate_v2_connection(&mut s.db).is_err());
         assert!(s.settle_fixture(&invalid, FixtureVerdict::Pass).is_err());
         assert!(!s.renew(&invalid, 3).unwrap());
-        assert!(s.db.execute("UPDATE train SET deadline=?1 WHERE id=2", [CLOCK_MAX + 1]).is_err());
-        let count: i64 = s.db.query_row("SELECT count(*) FROM receipt", [], |r| r.get(0)).unwrap();
+        assert!(s
+            .db
+            .execute("UPDATE train SET deadline=?1 WHERE id=2", [CLOCK_MAX + 1])
+            .is_err());
+        let count: i64 =
+            s.db.query_row("SELECT count(*) FROM receipt", [], |r| r.get(0))
+                .unwrap();
         assert_eq!(count, 1);
         s.settle_fixture(&valid, FixtureVerdict::Pass).unwrap();
-        let version: i64 = s.db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        let version: i64 =
+            s.db.pragma_query_value(None, "user_version", |r| r.get(0))
+                .unwrap();
         assert_eq!(version, 3);
     }
     #[test]
     fn cache_hints_share_live_scheduler_generation() {
-        let mut s = Scheduler::create(":memory:", &[Candidate {
-            id: 1, repository: 1, manifest: [1; 32], parents: vec![],
-        }]).unwrap();
+        let mut s = Scheduler::create(
+            ":memory:",
+            &[Candidate {
+                id: 1,
+                repository: 1,
+                manifest: [1; 32],
+                parents: vec![],
+            }],
+        )
+        .unwrap();
         s.enable_cache_hints().unwrap();
         assert!(s.enable_cache_hints().is_err());
         let old = s.acquire(1, "worker", 2).unwrap().unwrap();
@@ -537,7 +840,8 @@ mod tests {
         assert!(s.has_cache_hint(&old, &digest).unwrap());
         assert!(!s.has_cache_hint(&old, &[8; 32]).unwrap());
         assert!(s.store_cache_hint(&old, &[0; 32]).is_err());
-        s.settle_fixture(&old, FixtureVerdict::Infrastructure).unwrap();
+        s.settle_fixture(&old, FixtureVerdict::Infrastructure)
+            .unwrap();
         assert!(!s.has_cache_hint(&old, &digest).unwrap());
         assert!(s.tick(1).unwrap());
         let retry = s.acquire(1, "worker", 2).unwrap().unwrap();
@@ -552,23 +856,46 @@ mod tests {
         assert!(!s.has_cache_hint(&fresh, &digest).unwrap());
         assert!(s.store_cache_hint(&fresh, &digest).unwrap());
         assert!(s.has_cache_hint(&fresh, &digest).unwrap());
-        let count: i64 = s.db.query_row("SELECT count(*) FROM receipt", [], |row| row.get(0)).unwrap();
+        let count: i64 =
+            s.db.query_row("SELECT count(*) FROM receipt", [], |row| row.get(0))
+                .unwrap();
         assert_eq!(count, 1); // only the explicit infrastructure fixture verdict
     }
     #[test]
     fn observation_revocation_hides_pass_without_settlement() {
-        let mut s = Scheduler::create(":memory:", &[Candidate {
-            id: 1, repository: 1, manifest: [1; 32], parents: vec![],
-        }]).unwrap();
+        let mut s = Scheduler::create(
+            ":memory:",
+            &[Candidate {
+                id: 1,
+                repository: 1,
+                manifest: [1; 32],
+                parents: vec![],
+            }],
+        )
+        .unwrap();
         s.enable_observation_ledger().unwrap();
         assert!(s.enable_observation_ledger().is_err());
         let lease = s.acquire(1, "worker", 2).unwrap().unwrap();
         let pass = CacheObservation {
-            repo: 1, generation: 1, manifest: [1;32], run_id: 10, attempt: 1, seq: 1,
-            tree: vec![2;20], head: vec![3;20], policy: [4;32], profile: [5;32],
-            toolchain: [6;32], environment: [7;32], dependencies: [8;32],
-            harness: [9;32], workflow: [10;32], status: ObservationStatus::Pass,
-            material_steps: 3, complete_roster: true, negative_controls: true,
+            repo: 1,
+            generation: 1,
+            manifest: [1; 32],
+            run_id: 10,
+            attempt: 1,
+            seq: 1,
+            tree: vec![2; 20],
+            head: vec![3; 20],
+            policy: [4; 32],
+            profile: [5; 32],
+            toolchain: [6; 32],
+            environment: [7; 32],
+            dependencies: [8; 32],
+            harness: [9; 32],
+            workflow: [10; 32],
+            status: ObservationStatus::Pass,
+            material_steps: 3,
+            complete_roster: true,
+            negative_controls: true,
         };
         s.append_observation(&pass).unwrap();
         assert!(s.has_observation_hint(&lease, &pass).unwrap());
@@ -577,15 +904,31 @@ mod tests {
         revoked.status = ObservationStatus::Revoked;
         s.append_observation(&revoked).unwrap();
         assert!(!s.has_observation_hint(&lease, &pass).unwrap());
-        let count: i64 = s.db.query_row("SELECT count(*) FROM receipt", [], |r| r.get(0)).unwrap();
+        let count: i64 =
+            s.db.query_row("SELECT count(*) FROM receipt", [], |r| r.get(0))
+                .unwrap();
         assert_eq!(count, 0);
     }
     #[test]
     fn drain_stops_acquisition_and_renewal_but_preserves_completion() {
-        let mut s = Scheduler::create(":memory:", &[
-            Candidate { id: 1, repository: 1, manifest: [1;32], parents: vec![] },
-            Candidate { id: 2, repository: 2, manifest: [2;32], parents: vec![] },
-        ]).unwrap();
+        let mut s = Scheduler::create(
+            ":memory:",
+            &[
+                Candidate {
+                    id: 1,
+                    repository: 1,
+                    manifest: [1; 32],
+                    parents: vec![],
+                },
+                Candidate {
+                    id: 2,
+                    repository: 2,
+                    manifest: [2; 32],
+                    parents: vec![],
+                },
+            ],
+        )
+        .unwrap();
         assert!(!s.is_draining().unwrap());
         assert!(s.poll_drain().is_err());
         let lease = s.acquire(1, "worker", 2).unwrap().unwrap();
@@ -600,12 +943,19 @@ mod tests {
     }
     #[test]
     fn acknowledged_cancellation_preserves_attempts_and_rejects_replay() {
-        let mut s = Scheduler::create(":memory:", &[Candidate {
-            id: 1, repository: 1, manifest: [1;32], parents: vec![],
-        }]).unwrap();
+        let mut s = Scheduler::create(
+            ":memory:",
+            &[Candidate {
+                id: 1,
+                repository: 1,
+                manifest: [1; 32],
+                parents: vec![],
+            }],
+        )
+        .unwrap();
         let old = s.acquire(1, "worker", 2).unwrap().unwrap();
         let mut wrong = old.clone();
-        wrong.nonce = vec![7;32];
+        wrong.nonce = vec![7; 32];
         assert!(!s.release_cancelled_lease(&wrong).unwrap());
         assert!(s.release_cancelled_lease(&old).unwrap());
         assert!(!s.release_cancelled_lease(&old).unwrap());
@@ -616,16 +966,37 @@ mod tests {
         assert_eq!(next.fence, old.fence + 1);
         assert!(!s.release_cancelled_lease(&old).unwrap());
         assert!(s.release_cancelled_lease(&next).unwrap());
-        let count: i64 = s.db.query_row("SELECT count(*) FROM receipt", [], |r| r.get(0)).unwrap();
+        let count: i64 =
+            s.db.query_row("SELECT count(*) FROM receipt", [], |r| r.get(0))
+                .unwrap();
         assert_eq!(count, 0);
     }
     #[test]
     fn cancellation_quarantine_survives_expiry_and_reaping() {
-        let mut s = Scheduler::create(":memory:", &[
-            Candidate { id: 1, repository: 1, manifest: [1;32], parents: vec![] },
-            Candidate { id: 2, repository: 1, manifest: [2;32], parents: vec![] },
-            Candidate { id: 3, repository: 2, manifest: [3;32], parents: vec![] },
-        ]).unwrap();
+        let mut s = Scheduler::create(
+            ":memory:",
+            &[
+                Candidate {
+                    id: 1,
+                    repository: 1,
+                    manifest: [1; 32],
+                    parents: vec![],
+                },
+                Candidate {
+                    id: 2,
+                    repository: 1,
+                    manifest: [2; 32],
+                    parents: vec![],
+                },
+                Candidate {
+                    id: 3,
+                    repository: 2,
+                    manifest: [3; 32],
+                    parents: vec![],
+                },
+            ],
+        )
+        .unwrap();
         s.enable_cancellation_protocol().unwrap();
         assert!(s.enable_cancellation_protocol().is_err());
         let lease = s.acquire(1, "worker", 2).unwrap().unwrap();
@@ -640,7 +1011,7 @@ mod tests {
         assert!(s.acquire(2, "worker", 2).unwrap().is_none());
         assert_eq!(s.pending_cancellations().unwrap(), 1);
         let mut wrong = lease.clone();
-        wrong.nonce = vec![7;32];
+        wrong.nonce = vec![7; 32];
         assert!(!s.acknowledge_cancellation(&wrong).unwrap());
         assert!(s.acknowledge_cancellation(&lease).unwrap());
         assert!(!s.acknowledge_cancellation(&lease).unwrap());
@@ -650,10 +1021,24 @@ mod tests {
     }
     #[test]
     fn unrequested_expiry_commits_cleanup_request_before_replacement() {
-        let mut s = Scheduler::create(":memory:", &[
-            Candidate { id: 1, repository: 1, manifest: [1;32], parents: vec![] },
-            Candidate { id: 2, repository: 1, manifest: [2;32], parents: vec![] },
-        ]).unwrap();
+        let mut s = Scheduler::create(
+            ":memory:",
+            &[
+                Candidate {
+                    id: 1,
+                    repository: 1,
+                    manifest: [1; 32],
+                    parents: vec![],
+                },
+                Candidate {
+                    id: 2,
+                    repository: 1,
+                    manifest: [2; 32],
+                    parents: vec![],
+                },
+            ],
+        )
+        .unwrap();
         s.enable_cancellation_protocol().unwrap();
         s.enable_expiry_quarantine().unwrap();
         assert!(s.enable_expiry_quarantine().is_err());
@@ -662,7 +1047,9 @@ mod tests {
         assert!(s.acquire(2, "worker", 2).unwrap().is_none());
         assert_eq!(s.pending_cancellations().unwrap(), 1);
         assert!(s.cancellation_requested(&lease).unwrap());
-        let state: String = s.db.query_row("SELECT state FROM train WHERE id=1", [], |r| r.get(0)).unwrap();
+        let state: String =
+            s.db.query_row("SELECT state FROM train WHERE id=1", [], |r| r.get(0))
+                .unwrap();
         assert_eq!(state, "queued");
         assert!(s.settle_fixture(&lease, FixtureVerdict::Pass).is_err());
         assert!(s.acknowledge_cancellation(&lease).unwrap());
@@ -671,10 +1058,24 @@ mod tests {
     }
     #[test]
     fn registered_worker_blocks_receipts_and_replacement_until_cleanup() {
-        let mut s = Scheduler::create(":memory:", &[
-            Candidate { id: 1, repository: 1, manifest: [1;32], parents: vec![] },
-            Candidate { id: 2, repository: 1, manifest: [2;32], parents: vec![] },
-        ]).unwrap();
+        let mut s = Scheduler::create(
+            ":memory:",
+            &[
+                Candidate {
+                    id: 1,
+                    repository: 1,
+                    manifest: [1; 32],
+                    parents: vec![],
+                },
+                Candidate {
+                    id: 2,
+                    repository: 1,
+                    manifest: [2; 32],
+                    parents: vec![],
+                },
+            ],
+        )
+        .unwrap();
         assert!(s.enable_worker_registry().is_err());
         s.enable_cancellation_protocol().unwrap();
         s.enable_expiry_quarantine().unwrap();
@@ -696,10 +1097,24 @@ mod tests {
     }
     #[test]
     fn gated_launch_is_single_use_and_fenced_by_cancellation() {
-        let mut s = Scheduler::create(":memory:", &[
-            Candidate { id: 1, repository: 1, manifest: [1;32], parents: vec![] },
-            Candidate { id: 2, repository: 2, manifest: [2;32], parents: vec![] },
-        ]).unwrap();
+        let mut s = Scheduler::create(
+            ":memory:",
+            &[
+                Candidate {
+                    id: 1,
+                    repository: 1,
+                    manifest: [1; 32],
+                    parents: vec![],
+                },
+                Candidate {
+                    id: 2,
+                    repository: 2,
+                    manifest: [2; 32],
+                    parents: vec![],
+                },
+            ],
+        )
+        .unwrap();
         assert!(s.enable_worker_launch_gate().is_err());
         s.enable_cancellation_protocol().unwrap();
         s.enable_expiry_quarantine().unwrap();
@@ -715,7 +1130,7 @@ mod tests {
         assert!(!s.authorize_worker_launch(&second).unwrap());
         assert!(s.register_worker(&second).unwrap());
         let mut wrong = second.clone();
-        wrong.nonce = vec![7;32];
+        wrong.nonce = vec![7; 32];
         assert!(!s.authorize_worker_launch(&wrong).unwrap());
         assert!(s.authorize_worker_launch(&second).unwrap());
         assert!(!s.authorize_worker_launch(&second).unwrap());
@@ -758,10 +1173,24 @@ mod tests {
     }
     #[test]
     fn tracked_drain_does_not_confuse_lease_expiry_with_worker_cleanup() {
-        let mut s = Scheduler::create(":memory:", &[
-            Candidate { id: 1, repository: 1, manifest: [1;32], parents: vec![] },
-            Candidate { id: 2, repository: 2, manifest: [2;32], parents: vec![] },
-        ]).unwrap();
+        let mut s = Scheduler::create(
+            ":memory:",
+            &[
+                Candidate {
+                    id: 1,
+                    repository: 1,
+                    manifest: [1; 32],
+                    parents: vec![],
+                },
+                Candidate {
+                    id: 2,
+                    repository: 2,
+                    manifest: [2; 32],
+                    parents: vec![],
+                },
+            ],
+        )
+        .unwrap();
         assert!(s.poll_tracked_drain().is_err());
         s.enable_cancellation_protocol().unwrap();
         s.enable_expiry_quarantine().unwrap();
@@ -778,7 +1207,14 @@ mod tests {
         assert!(s.tick(2).unwrap());
         assert_eq!(s.poll_drain().unwrap(), 0);
         let status = s.poll_tracked_drain().unwrap();
-        assert_eq!(status, TrackedDrainStatus { running_leases: 0, pending_workers: 2, pending_cancellations: 2 });
+        assert_eq!(
+            status,
+            TrackedDrainStatus {
+                running_leases: 0,
+                pending_workers: 2,
+                pending_cancellations: 2
+            }
+        );
         assert!(!status.locally_quiescent());
         for lease in [&a, &b] {
             assert!(s.confirm_worker_cleanup(lease).unwrap());
@@ -787,16 +1223,26 @@ mod tests {
         }
         assert!(s.poll_tracked_drain().unwrap().locally_quiescent());
     }
-    #[test] fn stale_and_replay_rejected() {
-        let mut s=Scheduler::create(":memory:",&[Candidate{id:1,repository:1,manifest:[1;32],parents:vec![]}]).unwrap();
-        let old=s.acquire(1,"worker",2).unwrap().unwrap();
+    #[test]
+    fn stale_and_replay_rejected() {
+        let mut s = Scheduler::create(
+            ":memory:",
+            &[Candidate {
+                id: 1,
+                repository: 1,
+                manifest: [1; 32],
+                parents: vec![],
+            }],
+        )
+        .unwrap();
+        let old = s.acquire(1, "worker", 2).unwrap().unwrap();
         assert!(s.invalidate(1).unwrap());
-        assert!(s.settle_fixture(&old,FixtureVerdict::Pass).is_err());
-        assert!(s.acquire(1,"worker",2).unwrap().is_none());
+        assert!(s.settle_fixture(&old, FixtureVerdict::Pass).is_err());
+        assert!(s.acquire(1, "worker", 2).unwrap().is_none());
         assert!(s.tick(1).unwrap());
-        let new=s.acquire(1,"worker",2).unwrap().unwrap();
-        assert_ne!(old.fence,new.fence);
-        s.settle_fixture(&new,FixtureVerdict::Pass).unwrap();
-        assert!(s.settle_fixture(&new,FixtureVerdict::Pass).is_err());
+        let new = s.acquire(1, "worker", 2).unwrap().unwrap();
+        assert_ne!(old.fence, new.fence);
+        s.settle_fixture(&new, FixtureVerdict::Pass).unwrap();
+        assert!(s.settle_fixture(&new, FixtureVerdict::Pass).is_err());
     }
 }
