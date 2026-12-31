@@ -1,0 +1,9 @@
+# Qualification cache and stale promotion model
+
+This executable finite model is not a cache implementation, a cryptographic proof, or promotion authorization. It evaluates the necessary cache identity dimensions: repository, exact source tree, policy, check profile, toolchain, environment, dependency closure and test harness. A cache hit is reusable scoped test evidence only; it does not satisfy current-head, base, review-cycle, provider authorization, actual required checks or promotion gates. Digests must be canonical, cryptographic, and authenticated in a future implementation. Unknown or missing identities must block reuse.
+
+Run `node formal/QualificationCache.mjs`. A bounded cross-product includes identity mismatch masks, statuses, authentication, complete job rosters, material steps and negative controls; each identity-removal mutant must admit a bad cache hit. A separate bounded ref-history model illustrates ABA: head-only CAS admits a stale operation when a target moves away and returns to its original hash. A monotonic trusted revision avoids that within the model; Git ref CAS alone has no such revision. Production promotion needs an authenticated durable queue epoch and must re-evaluate policy and current state, not merely reuse cache evidence. The model neither writes refs nor authorizes mirrors.
+
+Executed abstract model in the authoring environment: 24576 cache combinations, 2 accepted, 24574 rejected, 127 ref histories, 42 head-only stale admissions, 0 revision-aware stale admissions. No Rust, compiler backend, or GitHub CI execution is implied.
+
+Overlap: #2 contains an append-only SQLite evidence ledger and queue model, #9 contains a single-promotion TLC model, #19 validates complete job rosters. This model adds cache-key mutation controls and repeated target-change histories; integrate it into the canonical ledger later instead of creating another storage implementation.

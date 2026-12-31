@@ -1,0 +1,508 @@
+{
+  "schema_version": 1,
+  "policy": {
+    "exact_candidate_sha_required": true,
+    "qualified_requires_executed_receipt": true,
+    "not_executed_counts_as_pass": false,
+    "cross_backend_claim_requires_all_contracts": true
+  },
+  "required_contracts": [
+    {
+      "id": "grammar-and-typing",
+      "description": "Canonical source syntax, type checking, diagnostics, and accepted/rejected programs"
+    },
+    {
+      "id": "ownership-and-borrowing",
+      "description": "Move, borrow, aliasing, suspension, and lifetime safety"
+    },
+    {
+      "id": "actor-lifecycle",
+      "description": "Spawn, supervision, cancellation, stop, restart, and physical retirement"
+    },
+    {
+      "id": "scheduler-and-suspension",
+      "description": "Await, continuation ownership, fairness, and nonblocking scheduler behavior"
+    },
+    {
+      "id": "stdlib-io",
+      "description": "Channels, backpressure, byte I/O, and observable error semantics"
+    },
+    {
+      "id": "scalar-and-layout",
+      "description": "Scalar ABI, flattened layouts, field access, and checked arithmetic"
+    },
+    {
+      "id": "aot-and-linking",
+      "description": "Native AOT output, imports, package identity, and static/dynamic linking behavior"
+    },
+    {
+      "id": "proxy-and-sdk-abi",
+      "description": "Cross-process actor protocol, framing, cancellation, and language SDK interoperability"
+    },
+    {
+      "id": "negative-and-adversarial",
+      "description": "Malformed inputs, stale identities, resource exhaustion, and mutation controls"
+    }
+  ],
+  "backends": [
+    {
+      "id": "java",
+      "qualification": "NOT_QUALIFIED",
+      "contracts": [
+        {
+          "id": "grammar-and-typing",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "ownership-and-borrowing",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "actor-lifecycle",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "scheduler-and-suspension",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "stdlib-io",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "scalar-and-layout",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "aot-and-linking",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "proxy-and-sdk-abi",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "negative-and-adversarial",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        }
+      ]
+    },
+    {
+      "id": "rs",
+      "qualification": "NOT_QUALIFIED",
+      "contracts": [
+        {
+          "id": "grammar-and-typing",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "ownership-and-borrowing",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "actor-lifecycle",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "scheduler-and-suspension",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "stdlib-io",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "scalar-and-layout",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "aot-and-linking",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "proxy-and-sdk-abi",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "negative-and-adversarial",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        }
+      ]
+    },
+    {
+      "id": "llvm",
+      "qualification": "NOT_QUALIFIED",
+      "contracts": [
+        {
+          "id": "grammar-and-typing",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "ownership-and-borrowing",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "actor-lifecycle",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "scheduler-and-suspension",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "stdlib-io",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "scalar-and-layout",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "aot-and-linking",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "proxy-and-sdk-abi",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "negative-and-adversarial",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        }
+      ]
+    },
+    {
+      "id": "forge",
+      "qualification": "NOT_QUALIFIED",
+      "contracts": [
+        {
+          "id": "grammar-and-typing",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "ownership-and-borrowing",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "actor-lifecycle",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "scheduler-and-suspension",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "stdlib-io",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "scalar-and-layout",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "aot-and-linking",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "proxy-and-sdk-abi",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "negative-and-adversarial",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        }
+      ]
+    },
+    {
+      "id": "wasm",
+      "qualification": "NOT_QUALIFIED",
+      "contracts": [
+        {
+          "id": "grammar-and-typing",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "ownership-and-borrowing",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "actor-lifecycle",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "scheduler-and-suspension",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "stdlib-io",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "scalar-and-layout",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "aot-and-linking",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "proxy-and-sdk-abi",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "negative-and-adversarial",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        }
+      ]
+    },
+    {
+      "id": "net",
+      "qualification": "NOT_QUALIFIED",
+      "contracts": [
+        {
+          "id": "grammar-and-typing",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "ownership-and-borrowing",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "actor-lifecycle",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "scheduler-and-suspension",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "stdlib-io",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "scalar-and-layout",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "aot-and-linking",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "proxy-and-sdk-abi",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "negative-and-adversarial",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        }
+      ]
+    },
+    {
+      "id": "cranelift",
+      "qualification": "NOT_QUALIFIED",
+      "contracts": [
+        {
+          "id": "grammar-and-typing",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "ownership-and-borrowing",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "actor-lifecycle",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "scheduler-and-suspension",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "stdlib-io",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "scalar-and-layout",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "aot-and-linking",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "proxy-and-sdk-abi",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "negative-and-adversarial",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        }
+      ]
+    },
+    {
+      "id": "js",
+      "qualification": "NOT_QUALIFIED",
+      "contracts": [
+        {
+          "id": "grammar-and-typing",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "ownership-and-borrowing",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "actor-lifecycle",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "scheduler-and-suspension",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "stdlib-io",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "scalar-and-layout",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "aot-and-linking",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "proxy-and-sdk-abi",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "negative-and-adversarial",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        }
+      ]
+    },
+    {
+      "id": "wasmtime",
+      "qualification": "NOT_QUALIFIED",
+      "contracts": [
+        {
+          "id": "grammar-and-typing",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "ownership-and-borrowing",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "actor-lifecycle",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "scheduler-and-suspension",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "stdlib-io",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "scalar-and-layout",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "aot-and-linking",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "proxy-and-sdk-abi",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        },
+        {
+          "id": "negative-and-adversarial",
+          "status": "NOT_QUALIFIED",
+          "evidence_ref": null
+        }
+      ]
+    }
+  ]
+}

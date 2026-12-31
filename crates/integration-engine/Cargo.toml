@@ -8,3 +8,5 @@ atto-integration-core = { path = "../atto-integration-core" }
 evidence-ledger = { path = "../evidence-ledger" }
 stack-planner = { path = "../stack-planner" }
 thiserror.workspace = true
+atto-scheduler-sqlite-candidate = { path = "../scheduler-sqlite" }
+sha2 = "0.10"

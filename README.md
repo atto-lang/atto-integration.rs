@@ -66,3 +66,139 @@ This roadmap is a target, not evidence of implemented features. Before coding, r
 - Separate unit tests, guest execution, bounded model checking, solver results and machine-checked proofs. Document assumptions and bounds; UNKNOWN is not PASS.
 - Preserve actor isolation, cancellation cleanup, deterministic ownership and strict AOT/zero-GC targets where applicable. Reject unsupported paths rather than silently falling back.
 - At handoff, update this roadmap with completed phase, remaining tasks, exact PRs/SHAs, reproducible evidence and the next smallest independently testable task. Do not mark a feature complete merely because a PR exists.
+
+
+<!-- atto-cli-bootstrap:begin -->
+
+## AttoLang CLI component
+
+AttoLang integration testing CLI.
+
+### Responsibilities
+
+Coordinate application, service and cross-component integration tests.
+
+### Command-line interface
+
+Target launcher interface:
+
+```bash
+atto integration --help
+```
+
+Command availability depends on implementation,
+launcher registration and release qualification.
+
+### Architecture requirements
+
+- All user-facing executables must be written in Rust.
+- Use flags-2-env for command-line argument parsing.
+- Maintain a versioned .cli-flags.toml.
+- Use atto-cli-core.rs for shared CLI infrastructure.
+- Support independent installation and versioning.
+- Support delegation from the canonical atto launcher.
+- Preserve argument ordering, boundaries and exit codes.
+- Do not require Python for CLI execution.
+- Preserve explicit error handling.
+- Reject unsupported operations instead of silently succeeding.
+
+### Installation and distribution
+
+Qualified components should support:
+
+- Atto managed component catalogs.
+- Versioned HTTPS release archives.
+- Homebrew, where an approved package exists.
+- Local Rust source builds.
+
+Installation instructions must distinguish available
+release channels from planned distribution methods.
+
+### Testing and conformance
+
+Maintain appropriate:
+
+- Rust unit tests.
+- Integration tests.
+- CLI argument parsing tests.
+- Positive and negative acceptance tests.
+- Property-based tests.
+- Direct executable conformance tests.
+- Launcher-mediated conformance tests.
+- Cross-backend equivalence tests.
+- Formal models and verification where applicable.
+
+Tests must distinguish:
+
+- PASSED
+- FAILED
+- UNSUPPORTED
+- NOT_EXECUTED
+- INCONCLUSIVE
+
+A source-only check, skipped test or zero-step CI
+workflow does not establish executable conformance.
+
+### Repository metadata
+
+| Property | Desired value |
+| --- | --- |
+| Repository | atto-lang/atto-integration.rs |
+| Language | Rust |
+| Category | testing |
+| Homepage | https://atto-lang.github.io |
+| Topics | atto-lang, rust, cli, developer-tools, testing |
+
+### Related repositories
+
+- [AttoLang](https://github.com/atto-lang)
+- [atto-cli](https://github.com/atto-lang/atto-cli)
+- [atto-cli-core.rs](https://github.com/atto-lang/atto-cli-core.rs)
+- [atto-spec](https://github.com/atto-lang/atto-spec)
+- [atto-cli-spec.md](https://github.com/atto-lang/atto-cli-spec.md)
+- [atto-cli-conformance](https://github.com/atto-lang/atto-cli-conformance)
+- [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance)
+- [atto-tooling-conformance](https://github.com/atto-lang/atto-tooling-conformance)
+- [atto-formal-verification](https://github.com/atto-lang/atto-formal-verification)
+- [flags-2-env](https://github.com/flags-2-env/flags-2-env)
+
+### Implementation status
+
+Consult the repository implementation, exact-commit
+test evidence and qualified release catalog.
+
+This documentation does not independently establish
+feature availability or backend parity.
+
+<!-- atto-cli-bootstrap:end -->
+
+## Policy
+- Each source repository keeps `main` as its canonical trunk.
+- Contributor branches are short-lived; staging refs are disposable.
+- PRs are frozen by exact repository, PR number, base SHA, and head SHA.
+- Planned batches are capped at 15 and are not merge authorization.
+- A CI status without executed steps is `NOT_EXECUTED`, never PASS.
+- Promotion requires every named exact-candidate check to pass, current approvals, exact source heads/base, and repository branch protection or native merge queue.
+- Candidate refs are create-only; existing refs are never moved.
+- Cross-repository release snapshots are vectors of exact promoted SHAs, not an atomic multi-repo merge.
+
+## Commands
+```sh
+cargo run -p atto-integration-queue -- validate examples/candidate.json
+cargo run -p atto-integration-queue -- plan examples/candidate.json --batch-size 5
+cargo test -p atto-integration-queue --all-targets
+python3 scripts/check-integration-invariants.py
+python3 scripts/check-parity-matrix.py
+```
+
+GitHub discovery/evidence/queue commands are also available; see [GitHub adapter](docs/github-adapter.md).
+
+## Current parity baseline
+The matrix in `config/parity-contracts.json` names nine backends and nine required semantic contracts. All cells begin as `NOT_QUALIFIED`. A backend is not marked qualified merely because its repository exists or its host tests pass. Promotion requires an exact candidate SHA and executed receipts.
+
+## Formal methods
+- `formal/IntegrationQueue.tla` specifies create-only candidate publication, qualified enqueue, no bypass, exact-head/base checks, and merge-group completion.
+- `scripts/check-integration-invariants.py` exhaustively enumerates a bounded state space and mutation controls.
+- These models prove properties of the modeled abstraction only; they do not prove GitHub, Actions runners, cross-repository atomicity, or compiler semantics.
+
+See `docs/operating-model.md`, `docs/evidence-contract.md`, `docs/parity-contracts.md`, and `docs/formal-verification.md`.

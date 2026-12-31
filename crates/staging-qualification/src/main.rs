@@ -180,7 +180,9 @@ fn material_steps_ok(job: &JobEvidence, required: &[String], candidate: &Candida
     }) {
         return false;
     }
-    let executed = job.steps.iter()
+    let executed = job
+        .steps
+        .iter()
         .filter(|s| s.conclusion.as_deref() == Some("success"))
         .count();
     if executed != job.executed_steps as usize {
@@ -436,8 +438,11 @@ fn validate(
             reasons.push(format!("REQUIRED_JOB_ROSTER_MISMATCH:{name}"));
             continue;
         }
-        let Some(material_policy) = policy.required_material_steps
-            .get(&candidate.repository).and_then(|m| m.get(name)) else {
+        let Some(material_policy) = policy
+            .required_material_steps
+            .get(&candidate.repository)
+            .and_then(|m| m.get(name))
+        else {
             reasons.push(format!("NO_REQUIRED_MATERIAL_STEP_POLICY:{name}"));
             continue;
         };
@@ -725,9 +730,10 @@ mod tests {
             )]),
             required_material_steps: BTreeMap::from([(
                 "atto-lang/atto-source.rs".into(),
-                BTreeMap::from([("CI".into(), BTreeMap::from([(
-                    "tests".into(), vec!["Execute tests".into()],
-                )]))]),
+                BTreeMap::from([(
+                    "CI".into(),
+                    BTreeMap::from([("tests".into(), vec!["Execute tests".into()])]),
+                )]),
             )]),
             required_negative_controls: BTreeMap::from([(
                 "atto-lang/atto-source.rs".into(),
@@ -797,7 +803,10 @@ mod tests {
         e.workflow_runs[0].jobs[0].executed_steps = 0;
         let report = validate(&candidate(), &e, &policy());
         assert_eq!(report.status, QualificationStatus::Blocked);
-        assert!(report.reasons.iter().any(|r| r.contains("REQUIRED_MATERIAL_STEPS_NOT_VERIFIED")));
+        assert!(report
+            .reasons
+            .iter()
+            .any(|r| r.contains("REQUIRED_MATERIAL_STEPS_NOT_VERIFIED")));
     }
     #[test]
     fn empty_jobs_block() {
@@ -928,17 +937,24 @@ mod tests {
         c.source_prs[0].merge_commit_sha = "f".repeat(40);
         let report = validate(&c, &evidence(), &policy());
         assert_eq!(report.status, QualificationStatus::Blocked);
-        assert!(report.reasons.contains(&"SOURCE_PR_TAIL_COMMIT_MISMATCH".into()));
+        assert!(report
+            .reasons
+            .contains(&"SOURCE_PR_TAIL_COMMIT_MISMATCH".into()));
         let mut c = candidate();
         c.candidate_tree_sha = "d".repeat(64);
         let mut e = evidence();
         e.candidate_tree_sha = c.candidate_tree_sha.clone();
         let report = validate(&c, &e, &policy());
         assert_eq!(report.status, QualificationStatus::Blocked);
-        assert!(report.reasons.contains(&"MIXED_CANDIDATE_GIT_OBJECT_FORMAT".into()));
+        assert!(report
+            .reasons
+            .contains(&"MIXED_CANDIDATE_GIT_OBJECT_FORMAT".into()));
         let mut c = candidate();
         c.source_prs[0].head_sha = "e".repeat(64);
-        assert_eq!(validate(&c, &evidence(), &policy()).status, QualificationStatus::Blocked);
+        assert_eq!(
+            validate(&c, &evidence(), &policy()).status,
+            QualificationStatus::Blocked
+        );
     }
     #[test]
     fn timestamp_calendar_controls() {
@@ -993,12 +1009,14 @@ mod tests {
         p.required_material_steps
             .get_mut("atto-lang/atto-source.rs")
             .unwrap()
-            .insert("second-CI".into(), BTreeMap::from([(
-                "tests".into(),
-                vec!["Execute tests".into()],
-            )]));
+            .insert(
+                "second-CI".into(),
+                BTreeMap::from([("tests".into(), vec!["Execute tests".into()])]),
+            );
         let report = validate(&candidate(), &e, &p);
-        assert!(report.reasons.contains(&"INVALID_OR_REUSED_GLOBAL_JOB_ID".into()));
+        assert!(report
+            .reasons
+            .contains(&"INVALID_OR_REUSED_GLOBAL_JOB_ID".into()));
         assert_eq!(report.status, QualificationStatus::Blocked);
         e.workflow_runs[1].jobs[0].id = 29;
         assert_eq!(
@@ -1037,8 +1055,12 @@ mod tests {
             .get_mut("CI")
             .unwrap()
             .push("native-aot".into());
-        p.required_material_steps.get_mut("atto-lang/atto-source.rs").unwrap()
-            .get_mut("CI").unwrap().insert("native-aot".into(), vec!["Execute tests".into()]);
+        p.required_material_steps
+            .get_mut("atto-lang/atto-source.rs")
+            .unwrap()
+            .get_mut("CI")
+            .unwrap()
+            .insert("native-aot".into(), vec!["Execute tests".into()]);
         for first in 0..3 {
             for second in 0..3 {
                 for first_steps in 0..3 {
@@ -1087,29 +1109,53 @@ mod tests {
         let mut e = evidence();
         let mut p = policy();
         p.required_material_steps.clear();
-        assert_eq!(validate(&candidate(), &e, &p).status, QualificationStatus::Blocked);
+        assert_eq!(
+            validate(&candidate(), &e, &p).status,
+            QualificationStatus::Blocked
+        );
         e.workflow_runs[0].jobs[0].steps.clear();
-        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        assert_eq!(
+            validate(&candidate(), &e, &policy()).status,
+            QualificationStatus::Blocked
+        );
         let mut e = evidence();
         e.workflow_runs[0].jobs[0].steps[0].name = "Set up job".into();
-        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        assert_eq!(
+            validate(&candidate(), &e, &policy()).status,
+            QualificationStatus::Blocked
+        );
         let mut e = evidence();
         e.workflow_runs[0].jobs[0].steps[0].conclusion = Some("skipped".into());
-        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        assert_eq!(
+            validate(&candidate(), &e, &policy()).status,
+            QualificationStatus::Blocked
+        );
         let mut e = evidence();
         e.workflow_runs[0].jobs[0].steps[1].name = "Execute tests".into();
-        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        assert_eq!(
+            validate(&candidate(), &e, &policy()).status,
+            QualificationStatus::Blocked
+        );
         let mut e = evidence();
         e.workflow_runs[0].jobs[0].steps[1].number = 1;
-        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        assert_eq!(
+            validate(&candidate(), &e, &policy()).status,
+            QualificationStatus::Blocked
+        );
         let mut e = evidence();
         e.workflow_runs[0].jobs[0].steps[1].conclusion = Some("failure".into());
-        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Blocked);
+        assert_eq!(
+            validate(&candidate(), &e, &policy()).status,
+            QualificationStatus::Blocked
+        );
         let mut e = evidence();
         e.workflow_runs[0].jobs[0].steps[1].conclusion = Some("skipped".into());
         e.workflow_runs[0].jobs[0].executed_steps = 2;
         e.workflow_runs[0].executed_steps = 2;
-        assert_eq!(validate(&candidate(), &e, &policy()).status, QualificationStatus::Qualified);
+        assert_eq!(
+            validate(&candidate(), &e, &policy()).status,
+            QualificationStatus::Qualified
+        );
     }
 
     #[test]

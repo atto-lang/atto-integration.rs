@@ -1,0 +1,11 @@
+CREATE TRIGGER sealed_dep_insert BEFORE INSERT ON dep BEGIN SELECT RAISE(ABORT,'sealed graph'); END;
+CREATE TRIGGER sealed_dep_update BEFORE UPDATE ON dep BEGIN SELECT RAISE(ABORT,'sealed graph'); END;
+CREATE TRIGGER sealed_dep_delete BEFORE DELETE ON dep BEGIN SELECT RAISE(ABORT,'sealed graph'); END;
+CREATE TRIGGER sealed_train_insert BEFORE INSERT ON train BEGIN SELECT RAISE(ABORT,'sealed graph'); END;
+CREATE TRIGGER sealed_train_delete BEFORE DELETE ON train BEGIN SELECT RAISE(ABORT,'sealed graph'); END;
+CREATE TRIGGER sealed_repo_insert BEFORE INSERT ON repo BEGIN SELECT RAISE(ABORT,'sealed graph'); END;
+CREATE TRIGGER sealed_repo_delete BEFORE DELETE ON repo BEGIN SELECT RAISE(ABORT,'sealed graph'); END;
+CREATE TRIGGER repo_generation_guard BEFORE UPDATE ON repo WHEN NEW.id<>OLD.id OR NEW.generation<>OLD.generation+1 BEGIN SELECT RAISE(ABORT,'generation regression'); END;
+CREATE TRIGGER clock_guard BEFORE UPDATE ON clock WHEN NEW.id<>OLD.id OR NEW.now<OLD.now BEGIN SELECT RAISE(ABORT,'clock regression'); END;
+CREATE TRIGGER sealed_clock_insert BEFORE INSERT ON clock BEGIN SELECT RAISE(ABORT,'sealed clock'); END;
+CREATE TRIGGER sealed_clock_delete BEFORE DELETE ON clock BEGIN SELECT RAISE(ABORT,'sealed clock'); END;

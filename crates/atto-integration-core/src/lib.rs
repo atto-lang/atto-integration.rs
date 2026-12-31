@@ -44,7 +44,9 @@ impl ChangeCandidate {
 pub struct InvalidSha;
 pub fn validate_sha(value: &str) -> Result<(), InvalidSha> {
     if (value.len() == 40 || value.len() == 64)
-        && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         && value.bytes().any(|b| b != b'0')
     {
         Ok(())
