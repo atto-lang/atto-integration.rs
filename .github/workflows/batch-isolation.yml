@@ -1,0 +1,17 @@
+name: Dependency batch isolation
+on:
+  pull_request:
+    paths:
+      - "formal/batch-isolation*"
+      - ".github/workflows/batch-isolation.yml"
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exhaustive dependency isolation checks
+        run: node formal/batch-isolation.test.mjs
