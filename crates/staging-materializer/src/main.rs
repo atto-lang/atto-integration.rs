@@ -94,7 +94,8 @@ fn command(repo: &Path) -> Command {
         }
     }
     c.env("GIT_NO_REPLACE_OBJECTS", "1");
-    c.arg("--no-replace-objects").arg("-C")
+    c.arg("--no-replace-objects")
+        .arg("-C")
         .arg(repo)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env(
@@ -315,17 +316,37 @@ fn unique_merge_base(repo: &Path, base: &str, head: &str) -> Result<String, Box<
 // heuristics: a rename is a delete plus an add, so both paths are represented.
 // A reported copy source can conservatively fail equality until copy provenance
 // is independently verified. Never silently weaken the declared inventory.
-fn verify_changed_paths(repo: &Path, base: &str, head: &str, declared: &[String]) -> Result<(), Box<dyn Error>> {
+fn verify_changed_paths(
+    repo: &Path,
+    base: &str,
+    head: &str,
+    declared: &[String],
+) -> Result<(), Box<dyn Error>> {
     if !valid_path_inventory(declared) {
         return Err(err("invalid declared path inventory"));
     }
     let ancestor = unique_merge_base(repo, base, head)?;
-    let raw = git(repo, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames",
-        "--ignore-submodules=none", "--name-only", "-z", ancestor.as_str(), head, "--"])?.stdout;
+    let raw = git(
+        repo,
+        [
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--ignore-submodules=none",
+            "--name-only",
+            "-z",
+            ancestor.as_str(),
+            head,
+            "--",
+        ],
+    )?
+    .stdout;
     if raw.is_empty() || raw.last() != Some(&0) {
         return Err(err("empty or malformed Git path inventory"));
     }
-    let actual = raw[..raw.len()-1].split(|b| *b == 0)
+    let actual = raw[..raw.len() - 1]
+        .split(|b| *b == 0)
         .map(|p| std::str::from_utf8(p).map(str::to_owned))
         .collect::<Result<Vec<_>, _>>()?;
     if !valid_path_inventory(&actual) {
@@ -334,7 +355,9 @@ fn verify_changed_paths(repo: &Path, base: &str, head: &str, declared: &[String]
     let actual: BTreeSet<_> = actual.into_iter().collect();
     let declared: BTreeSet<_> = declared.iter().cloned().collect();
     if actual != declared {
-        return Err(err("manifest path inventory differs from pinned Git objects"));
+        return Err(err(
+            "manifest path inventory differs from pinned Git objects",
+        ));
     }
     Ok(())
 }
@@ -439,25 +462,38 @@ struct ReviewedFile {
 }
 
 // An omitted field is malformed, not an intentional deletion.
-fn explicit_optional_oid<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+fn explicit_optional_oid<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
     Option::<String>::deserialize(d)
 }
 
-type StageMap = BTreeMap<String, BTreeMap<u8, (String,String)>>;
+type StageMap = BTreeMap<String, BTreeMap<u8, (String, String)>>;
 
 fn index_stages(worktree: &Path) -> Result<StageMap, Box<dyn Error>> {
     let raw = git(worktree, ["ls-files", "--stage", "-z"])?.stdout;
     let mut actual = StageMap::new();
-    if raw.is_empty() { return Ok(actual); }
-    if raw.last() != Some(&0) { return Err(err("malformed index inventory")); }
-    for row in raw[..raw.len()-1].split(|b| *b == 0) {
+    if raw.is_empty() {
+        return Ok(actual);
+    }
+    if raw.last() != Some(&0) {
+        return Err(err("malformed index inventory"));
+    }
+    for row in raw[..raw.len() - 1].split(|b| *b == 0) {
         let row = std::str::from_utf8(row)?;
         let (meta, path) = row.split_once('\t').ok_or("malformed index stage")?;
         let fields: Vec<_> = meta.split(' ').collect();
-        if fields.len() != 3 || !valid_sha(fields[1]) { return Err(err("invalid index entry")); }
+        if fields.len() != 3 || !valid_sha(fields[1]) {
+            return Err(err("invalid index entry"));
+        }
         let stage = fields[2].parse::<u8>()?;
-        if stage > 3 || actual.entry(path.to_owned()).or_default()
-            .insert(stage, (fields[0].into(),fields[1].into())).is_some() {
+        if stage > 3
+            || actual
+                .entry(path.to_owned())
+                .or_default()
+                .insert(stage, (fields[0].into(), fields[1].into()))
+                .is_some()
+        {
             return Err(err("duplicate or invalid index stage"));
         }
     }
@@ -466,164 +502,318 @@ fn index_stages(worktree: &Path) -> Result<StageMap, Box<dyn Error>> {
 
 // Exact tree path lookup, with no pathspec expansion. For modify/delete
 // admission, prove that the missing stage really is absent at that path.
-fn tree_entry(repo: &Path, commit: &str, path: &str) -> Result<Option<(String,String)>, Box<dyn Error>> {
-    let raw = git(repo, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", path])?.stdout;
-    if raw.is_empty() { return Ok(None); }
-    if raw.last()!=Some(&0) || raw[..raw.len()-1].contains(&0) { return Err(err("ambiguous tree entry")); }
-    let row = std::str::from_utf8(&raw[..raw.len()-1])?;
+fn tree_entry(
+    repo: &Path,
+    commit: &str,
+    path: &str,
+) -> Result<Option<(String, String)>, Box<dyn Error>> {
+    let raw = git(
+        repo,
+        [
+            "--literal-pathspecs",
+            "ls-tree",
+            "-z",
+            "--full-tree",
+            commit,
+            "--",
+            path,
+        ],
+    )?
+    .stdout;
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    if raw.last() != Some(&0) || raw[..raw.len() - 1].contains(&0) {
+        return Err(err("ambiguous tree entry"));
+    }
+    let row = std::str::from_utf8(&raw[..raw.len() - 1])?;
     let (meta, name) = row.split_once('\t').ok_or("invalid tree entry")?;
     let fields: Vec<_> = meta.split(' ').collect();
-    if name != path || fields.len()!=3 || fields[1]!="blob" || !valid_sha(fields[2]) {
+    if name != path || fields.len() != 3 || fields[1] != "blob" || !valid_sha(fields[2]) {
         return Err(err("unsupported tree entry"));
     }
     Ok(Some((fields[0].into(), fields[2].into())))
 }
 
 // One divergent rename; edited mode accepts only identical synthesized stage 2/3 blobs.
-fn apply_reviewed_rename(worktree: &Path, reference: &str, rename: &ReviewedRename)
-    -> Result<(), Box<dyn Error>> {
-    let paths = vec![rename.original_path.clone(),rename.prior_path.clone(),rename.incoming_path.clone()];
-    if !valid_path_inventory(&paths) || !matches!(rename.mode.as_str(),"100644"|"100755")
-        || !valid_sha(&rename.blob) || rename.blob.len()!=reference.len()
-        || (rename.selected_path!=rename.prior_path && rename.selected_path!=rename.incoming_path) {
+fn apply_reviewed_rename(
+    worktree: &Path,
+    reference: &str,
+    rename: &ReviewedRename,
+) -> Result<(), Box<dyn Error>> {
+    let paths = vec![
+        rename.original_path.clone(),
+        rename.prior_path.clone(),
+        rename.incoming_path.clone(),
+    ];
+    if !valid_path_inventory(&paths)
+        || !matches!(rename.mode.as_str(), "100644" | "100755")
+        || !valid_sha(&rename.blob)
+        || rename.blob.len() != reference.len()
+        || (rename.selected_path != rename.prior_path
+            && rename.selected_path != rename.incoming_path)
+    {
         return Err(err("invalid reviewed rename identity"));
     }
     for path in &paths {
-        let singleton=BTreeSet::from([path.clone()]);
-        let others:Vec<_>=paths.iter().filter(|p| *p!=path).cloned().collect();
-        if changed_paths_overlap(&singleton,&others) { return Err(err("overlapping rename paths")); }
+        let singleton = BTreeSet::from([path.clone()]);
+        let others: Vec<_> = paths.iter().filter(|p| *p != path).cloned().collect();
+        if changed_paths_overlap(&singleton, &others) {
+            return Err(err("overlapping rename paths"));
+        }
     }
-    let prior=txt(worktree,["rev-parse","HEAD"])?;
-    let ancestor=unique_merge_base(worktree,&prior,reference)?;
-    let value=(rename.mode.clone(),rename.blob.clone());
-    let mut original_values=[value.clone(),value.clone(),value.clone()];
-    let mut stage_values=original_values.clone();
-    let mut selected_value=value.clone();
-    if let Some(edited)=&rename.edited {
-        for oid in [&edited.prior_blob,&edited.incoming_blob,&edited.merged_stage_blob] {
-            if !valid_sha(oid) || oid.len()!=reference.len()
-                || txt(worktree,["cat-file","-t",oid.as_str()])? != "blob" {
+    let prior = txt(worktree, ["rev-parse", "HEAD"])?;
+    let ancestor = unique_merge_base(worktree, &prior, reference)?;
+    let value = (rename.mode.clone(), rename.blob.clone());
+    let mut original_values = [value.clone(), value.clone(), value.clone()];
+    let mut stage_values = original_values.clone();
+    let mut selected_value = value.clone();
+    if let Some(edited) = &rename.edited {
+        for oid in [
+            &edited.prior_blob,
+            &edited.incoming_blob,
+            &edited.merged_stage_blob,
+        ] {
+            if !valid_sha(oid)
+                || oid.len() != reference.len()
+                || txt(worktree, ["cat-file", "-t", oid.as_str()])? != "blob"
+            {
                 return Err(err("invalid edited rename blob"));
             }
         }
-        if edited.prior_blob==rename.blob && edited.incoming_blob==rename.blob {
+        if edited.prior_blob == rename.blob && edited.incoming_blob == rename.blob {
             return Err(err("edited rename requires a changed original blob"));
         }
         // Identical stage 2/3 blobs alone are insufficient: both may contain
         // synthesized conflict markers. Independently require a clean
         // content merge of the pinned original blobs and exact output bytes.
         // Git without --object-id support fails closed.
-        let merged=git(worktree,["merge-file","--object-id","-p","--diff-algorithm=histogram",
-            edited.prior_blob.as_str(),rename.blob.as_str(),edited.incoming_blob.as_str()])?.stdout;
-        let staged=git(worktree,["cat-file","blob",edited.merged_stage_blob.as_str()])?.stdout;
-        if merged!=staged { return Err(err("edited rename clean merge differs from reviewed stage")); }
-        original_values[1].1=edited.prior_blob.clone();
-        original_values[2].1=edited.incoming_blob.clone();
-        stage_values[1].1=edited.merged_stage_blob.clone();
-        stage_values[2].1=edited.merged_stage_blob.clone();
-        selected_value=stage_values[1].clone();
+        let merged = git(
+            worktree,
+            [
+                "merge-file",
+                "--object-id",
+                "-p",
+                "--diff-algorithm=histogram",
+                edited.prior_blob.as_str(),
+                rename.blob.as_str(),
+                edited.incoming_blob.as_str(),
+            ],
+        )?
+        .stdout;
+        let staged = git(
+            worktree,
+            ["cat-file", "blob", edited.merged_stage_blob.as_str()],
+        )?
+        .stdout;
+        if merged != staged {
+            return Err(err("edited rename clean merge differs from reviewed stage"));
+        }
+        original_values[1].1 = edited.prior_blob.clone();
+        original_values[2].1 = edited.incoming_blob.clone();
+        stage_values[1].1 = edited.merged_stage_blob.clone();
+        stage_values[2].1 = edited.merged_stage_blob.clone();
+        selected_value = stage_values[1].clone();
     }
-    let mut expected=index_stages(worktree)?;
-    let conflicts:StageMap=expected.iter().filter(|(_,stages)| !stages.contains_key(&0))
-        .map(|(p,s)|(p.clone(),s.clone())).collect();
-    let clean:BTreeSet<_>=expected.iter().filter(|(_,stages)| stages.contains_key(&0))
-        .map(|(p,_)|p.clone()).collect();
-    if conflicts.len()!=3 || changed_paths_overlap(&clean,&paths) {
+    let mut expected = index_stages(worktree)?;
+    let conflicts: StageMap = expected
+        .iter()
+        .filter(|(_, stages)| !stages.contains_key(&0))
+        .map(|(p, s)| (p.clone(), s.clone()))
+        .collect();
+    let clean: BTreeSet<_> = expected
+        .iter()
+        .filter(|(_, stages)| stages.contains_key(&0))
+        .map(|(p, _)| p.clone())
+        .collect();
+    if conflicts.len() != 3 || changed_paths_overlap(&clean, &paths) {
         return Err(err("unsupported rename conflict roster"));
     }
-    for (i,path) in paths.iter().enumerate() {
-        if conflicts.get(path)!=Some(&BTreeMap::from([((i+1) as u8,stage_values[i].clone())])) {
+    for (i, path) in paths.iter().enumerate() {
+        if conflicts.get(path) != Some(&BTreeMap::from([((i + 1) as u8, stage_values[i].clone())]))
+        {
             return Err(err("reviewed rename stage mismatch"));
         }
-        for (j,commit) in [ancestor.as_str(),prior.as_str(),reference].iter().enumerate() {
-            let wanted=if i==j {Some(original_values[i].clone())} else {None};
-            if tree_entry(worktree,commit,path)?!=wanted {
+        for (j, commit) in [ancestor.as_str(), prior.as_str(), reference]
+            .iter()
+            .enumerate()
+        {
+            let wanted = if i == j {
+                Some(original_values[i].clone())
+            } else {
+                None
+            };
+            if tree_entry(worktree, commit, path)? != wanted {
                 return Err(err("reviewed rename source tree mismatch"));
             }
         }
     }
-    if txt(worktree,["cat-file","-t",rename.blob.as_str()])? != "blob" {
+    if txt(worktree, ["cat-file", "-t", rename.blob.as_str()])? != "blob" {
         return Err(err("invalid rename blob"));
     }
     for path in &paths {
         expected.remove(path);
-        if path!=&rename.selected_path {
-            git(worktree,["--literal-pathspecs","rm","-f","--",path.as_str()])?;
+        if path != &rename.selected_path {
+            git(
+                worktree,
+                ["--literal-pathspecs", "rm", "-f", "--", path.as_str()],
+            )?;
         }
     }
-    expected.insert(rename.selected_path.clone(),BTreeMap::from([(0,selected_value.clone())]));
-    git(worktree,["update-index","--add","--cacheinfo",rename.mode.as_str(),selected_value.1.as_str(),rename.selected_path.as_str()])?;
-    git(worktree,["checkout-index","--force","--",rename.selected_path.as_str()])?;
-    if index_stages(worktree)?!=expected { return Err(err("rename changed unexpected index entries")); }
+    expected.insert(
+        rename.selected_path.clone(),
+        BTreeMap::from([(0, selected_value.clone())]),
+    );
+    git(
+        worktree,
+        [
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            rename.mode.as_str(),
+            selected_value.1.as_str(),
+            rename.selected_path.as_str(),
+        ],
+    )?;
+    git(
+        worktree,
+        [
+            "checkout-index",
+            "--force",
+            "--",
+            rename.selected_path.as_str(),
+        ],
+    )?;
+    if index_stages(worktree)? != expected {
+        return Err(err("rename changed unexpected index entries"));
+    }
     Ok(())
 }
 
-fn apply_reviewed_content(worktree: &Path, candidate: &Candidate, reference: &str,
-    digest: &str, plan: &ReviewedResolution) -> Result<(), Box<dyn Error>> {
-    if plan.manifest_sha256 != digest || plan.repository != candidate.repository
-        || plan.pull_request != candidate.pull_request || plan.incoming_head != candidate.head_sha
-        || reference != candidate.head_sha || !valid_sha(reference)
+fn apply_reviewed_content(
+    worktree: &Path,
+    candidate: &Candidate,
+    reference: &str,
+    digest: &str,
+    plan: &ReviewedResolution,
+) -> Result<(), Box<dyn Error>> {
+    if plan.manifest_sha256 != digest
+        || plan.repository != candidate.repository
+        || plan.pull_request != candidate.pull_request
+        || plan.incoming_head != candidate.head_sha
+        || reference != candidate.head_sha
+        || !valid_sha(reference)
         || txt(worktree, ["rev-parse", "HEAD^{tree}"])? != plan.prior_tree
-        || txt(worktree, ["rev-parse", "--verify", "MERGE_HEAD"])? != reference {
+        || txt(worktree, ["rev-parse", "--verify", "MERGE_HEAD"])? != reference
+    {
         return Err(err("reviewed resolution identity mismatch"));
     }
-    if let Some(rename)=&plan.rename {
-        if !plan.files.is_empty() { return Err(err("mixed rename/content plans unsupported")); }
-        return apply_reviewed_rename(worktree,reference,rename);
+    if let Some(rename) = &plan.rename {
+        if !plan.files.is_empty() {
+            return Err(err("mixed rename/content plans unsupported"));
+        }
+        return apply_reviewed_rename(worktree, reference, rename);
     }
     let paths: Vec<_> = plan.files.iter().map(|f| f.path.clone()).collect();
-    if !valid_path_inventory(&paths) { return Err(err("invalid resolution paths")); }
+    if !valid_path_inventory(&paths) {
+        return Err(err("invalid resolution paths"));
+    }
     let mut expected = index_stages(worktree)?;
-    let actual: StageMap = expected.iter().filter(|(_, stages)| !stages.contains_key(&0))
-        .map(|(path, stages)| (path.clone(),stages.clone())).collect();
-    if actual.len() != plan.files.len() { return Err(err("incomplete conflict roster")); }
-    let clean: BTreeSet<String> = expected.iter().filter(|(_, stages)| stages.contains_key(&0))
-        .map(|(path,_)| path.clone()).collect();
-    if changed_paths_overlap(&clean, &paths) { return Err(err("directory/file conflict unsupported")); }
-    let prior = txt(worktree, ["rev-parse","HEAD"])?;
+    let actual: StageMap = expected
+        .iter()
+        .filter(|(_, stages)| !stages.contains_key(&0))
+        .map(|(path, stages)| (path.clone(), stages.clone()))
+        .collect();
+    if actual.len() != plan.files.len() {
+        return Err(err("incomplete conflict roster"));
+    }
+    let clean: BTreeSet<String> = expected
+        .iter()
+        .filter(|(_, stages)| stages.contains_key(&0))
+        .map(|(path, _)| path.clone())
+        .collect();
+    if changed_paths_overlap(&clean, &paths) {
+        return Err(err("directory/file conflict unsupported"));
+    }
+    let prior = txt(worktree, ["rev-parse", "HEAD"])?;
     let ancestor = unique_merge_base(worktree, &prior, reference)?;
     // Validate all stages and result objects before any index mutation.
     for file in &plan.files {
-        let stages = actual.get(&file.path).ok_or("resolution path not conflicted")?;
+        let stages = actual
+            .get(&file.path)
+            .ok_or("resolution path not conflicted")?;
         // The three-stage content, two-stage modify/delete and two-stage
         // add/add shapes are disjoint. An add/add decision must retain a blob;
         // silently deleting both new additions is not supported.
-        let supported = match (file.base.is_some(), file.ours.is_some(), file.theirs.is_some(), file.resolved.is_some()) {
+        let supported = match (
+            file.base.is_some(),
+            file.ours.is_some(),
+            file.theirs.is_some(),
+            file.resolved.is_some(),
+        ) {
             (true, true, true, true) => stages.len() == 3,
             (true, true, false, _) | (true, false, true, _) => stages.len() == 2,
             (false, true, true, true) => stages.len() == 2,
             _ => false,
         };
-        if !matches!(file.mode.as_str(),"100644"|"100755") || !supported {
+        if !matches!(file.mode.as_str(), "100644" | "100755") || !supported {
             return Err(err("unsupported conflict shape"));
         }
-        for (stage, commit, oid) in [(1,ancestor.as_str(),file.base.as_deref()),
-            (2,prior.as_str(),file.ours.as_deref()),(3,reference,file.theirs.as_deref())] {
-            let wanted = oid.map(|id| (file.mode.clone(),id.to_owned()));
-            if stages.get(&stage) != wanted.as_ref() || tree_entry(worktree,commit,&file.path)? != wanted {
+        for (stage, commit, oid) in [
+            (1, ancestor.as_str(), file.base.as_deref()),
+            (2, prior.as_str(), file.ours.as_deref()),
+            (3, reference, file.theirs.as_deref()),
+        ] {
+            let wanted = oid.map(|id| (file.mode.clone(), id.to_owned()));
+            if stages.get(&stage) != wanted.as_ref()
+                || tree_entry(worktree, commit, &file.path)? != wanted
+            {
                 return Err(err("reviewed conflict stage or original tree mismatch"));
             }
         }
         // Reject collisions between resolution paths too.
         let singleton = BTreeSet::from([file.path.clone()]);
         let others: Vec<_> = paths.iter().filter(|p| *p != &file.path).cloned().collect();
-        if changed_paths_overlap(&singleton,&others) { return Err(err("overlapping resolution paths")); }
+        if changed_paths_overlap(&singleton, &others) {
+            return Err(err("overlapping resolution paths"));
+        }
         if let Some(blob) = &file.resolved {
-            if !valid_sha(blob) || blob.len()!=reference.len()
-                || txt(worktree, ["cat-file","-t",blob.as_str()])? != "blob" {
+            if !valid_sha(blob)
+                || blob.len() != reference.len()
+                || txt(worktree, ["cat-file", "-t", blob.as_str()])? != "blob"
+            {
                 return Err(err("invalid resolution blob"));
             }
-            expected.insert(file.path.clone(), BTreeMap::from([(0,(file.mode.clone(),blob.clone()))]));
+            expected.insert(
+                file.path.clone(),
+                BTreeMap::from([(0, (file.mode.clone(), blob.clone()))]),
+            );
         } else {
             expected.remove(&file.path);
         }
     }
     for file in &plan.files {
         if let Some(blob) = &file.resolved {
-            git(worktree, ["update-index","--add","--cacheinfo",file.mode.as_str(),blob.as_str(),file.path.as_str()])?;
-            git(worktree, ["checkout-index","--force","--",file.path.as_str()])?;
+            git(
+                worktree,
+                [
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    file.mode.as_str(),
+                    blob.as_str(),
+                    file.path.as_str(),
+                ],
+            )?;
+            git(
+                worktree,
+                ["checkout-index", "--force", "--", file.path.as_str()],
+            )?;
         } else {
-            git(worktree, ["--literal-pathspecs","rm","-f","--",file.path.as_str()])?;
+            git(
+                worktree,
+                ["--literal-pathspecs", "rm", "-f", "--", file.path.as_str()],
+            )?;
         }
     }
     if index_stages(worktree)? != expected {
@@ -647,48 +837,61 @@ fn merge_one(
         .output()?;
     if !output.status.success() {
         if let Some(plan) = resolution {
-            if let Err(error) = apply_reviewed_content(worktree, candidate, reference, digest, plan) {
+            if let Err(error) = apply_reviewed_content(worktree, candidate, reference, digest, plan)
+            {
                 abort_merge(worktree);
                 return Err(error);
             }
-            if let Some(rename)=&plan.rename {
-                if let Some(edited)=&rename.edited {
+            if let Some(rename) = &plan.rename {
+                if let Some(edited) = &rename.edited {
                     message.push_str("Atto-Resolution-Adapter: reviewed-rename-v2\n");
-                    message.push_str(&format!("Atto-Resolution-Edited-Blobs: {} {} {}\n",
-                        edited.prior_blob,edited.incoming_blob,edited.merged_stage_blob));
+                    message.push_str(&format!(
+                        "Atto-Resolution-Edited-Blobs: {} {} {}\n",
+                        edited.prior_blob, edited.incoming_blob, edited.merged_stage_blob
+                    ));
                 } else {
                     message.push_str("Atto-Resolution-Adapter: reviewed-rename-v1\n");
                 }
-                message.push_str(&format!("Atto-Resolution-Rename: {:x} {:x} {:x} {:x} {} {}\n",
-                    Sha256::digest(rename.original_path.as_bytes()),Sha256::digest(rename.prior_path.as_bytes()),
-                    Sha256::digest(rename.incoming_path.as_bytes()),Sha256::digest(rename.selected_path.as_bytes()),
-                    rename.mode,rename.blob));
+                message.push_str(&format!(
+                    "Atto-Resolution-Rename: {:x} {:x} {:x} {:x} {} {}\n",
+                    Sha256::digest(rename.original_path.as_bytes()),
+                    Sha256::digest(rename.prior_path.as_bytes()),
+                    Sha256::digest(rename.incoming_path.as_bytes()),
+                    Sha256::digest(rename.selected_path.as_bytes()),
+                    rename.mode,
+                    rename.blob
+                ));
             } else {
                 message.push_str("Atto-Resolution-Adapter: reviewed-content-v3\n");
             }
             for file in &plan.files {
                 // Avoid newline injection in commit metadata; bind path bytes by hash.
-                message.push_str(&format!("Atto-Resolution-Blob: {:x} {} {} {} {}\n",
-                    Sha256::digest(file.path.as_bytes()), file.base.as_deref().unwrap_or("-"), file.ours.as_deref().unwrap_or("-"),
-                    file.theirs.as_deref().unwrap_or("-"), file.resolved.as_deref().unwrap_or("-")));
+                message.push_str(&format!(
+                    "Atto-Resolution-Blob: {:x} {} {} {} {}\n",
+                    Sha256::digest(file.path.as_bytes()),
+                    file.base.as_deref().unwrap_or("-"),
+                    file.ours.as_deref().unwrap_or("-"),
+                    file.theirs.as_deref().unwrap_or("-"),
+                    file.resolved.as_deref().unwrap_or("-")
+                ));
             }
         } else {
-        let conflicts = command(worktree)
-            .args(["diff", "--name-only", "--diff-filter=U"])
-            .output()?;
-        let paths = String::from_utf8_lossy(&conflicts.stdout).trim().to_owned();
-        abort_merge(worktree);
-        return Err(err(format!(
-            "merge failed for {}#{}: {}; unmerged paths: {}",
-            candidate.repository,
-            candidate.pull_request,
-            String::from_utf8_lossy(&output.stderr).trim(),
-            if paths.is_empty() {
-                "(none reported)"
-            } else {
-                &paths
-            }
-        )));
+            let conflicts = command(worktree)
+                .args(["diff", "--name-only", "--diff-filter=U"])
+                .output()?;
+            let paths = String::from_utf8_lossy(&conflicts.stdout).trim().to_owned();
+            abort_merge(worktree);
+            return Err(err(format!(
+                "merge failed for {}#{}: {}; unmerged paths: {}",
+                candidate.repository,
+                candidate.pull_request,
+                String::from_utf8_lossy(&output.stderr).trim(),
+                if paths.is_empty() {
+                    "(none reported)"
+                } else {
+                    &paths
+                }
+            )));
         }
     } else if resolution.is_some() {
         abort_merge(worktree);
@@ -738,13 +941,26 @@ fn remove_worktree(repo: &Path, path: &Path) -> Result<(), Box<dyn Error>> {
     )?;
     Ok(())
 }
-fn materialize(repo: &Path, manifest: &Manifest, index: usize, resolution: Option<&ReviewedResolution>) -> Result<Receipt, Box<dyn Error>> {
+fn materialize(
+    repo: &Path,
+    manifest: &Manifest,
+    index: usize,
+    resolution: Option<&ReviewedResolution>,
+) -> Result<Receipt, Box<dyn Error>> {
     let batch = batch_for(manifest, index)?;
     validate_dependency_order(manifest, &batch.repository, index)?;
     ensure_safe_git_config(repo)?;
     ensure_checkout_root(repo)?;
     // Legacy grafts alter parent traversal even with replacements disabled.
-    let grafts = txt(repo, ["rev-parse", "--path-format=absolute", "--git-path", "info/grafts"])?;
+    let grafts = txt(
+        repo,
+        [
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "info/grafts",
+        ],
+    )?;
     if Path::new(&grafts).exists() {
         return Err(err("legacy Git grafts are unsupported for exact ancestry"));
     }
@@ -818,9 +1034,12 @@ fn materialize(repo: &Path, manifest: &Manifest, index: usize, resolution: Optio
         let mut used_resolution = false;
         for earlier in &batches {
             for candidate in &earlier.candidates {
-                let selected = resolution.filter(|r| r.repository == candidate.repository
-                    && r.pull_request == candidate.pull_request);
-                if selected.is_some() { used_resolution = true; }
+                let selected = resolution.filter(|r| {
+                    r.repository == candidate.repository && r.pull_request == candidate.pull_request
+                });
+                if selected.is_some() {
+                    used_resolution = true;
+                }
                 let merge_commit = merge_one(
                     &worktree,
                     candidate,
@@ -904,7 +1123,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let repo = Path::new(&args[0]).canonicalize()?;
     let manifest: Manifest = serde_json::from_slice(&fs::read(&args[1])?)?;
     let index = args[2].parse::<usize>()?;
-    let resolution: Option<ReviewedResolution> = args.get(3)
+    let resolution: Option<ReviewedResolution> = args
+        .get(3)
         .map(|path| -> Result<_, Box<dyn Error>> { Ok(serde_json::from_slice(&fs::read(path)?)?) })
         .transpose()?;
     let receipt = materialize(&repo, &manifest, index, resolution.as_ref())?;
@@ -1027,196 +1247,361 @@ mod tests {
         let ours = git_test(&repo, &["rev-parse", "HEAD:base.txt"]);
         let resolution_path = repo.join("reviewed.tmp");
         fs::write(&resolution_path, "main edit\nfeature edit\n").unwrap();
-        let resolved = git_test(&repo, &["hash-object","-w","reviewed.tmp"]);
+        let resolved = git_test(&repo, &["hash-object", "-w", "reviewed.tmp"]);
         fs::remove_file(resolution_path).unwrap();
         let work = repo.join("worktree");
-        git_test(&repo, &["worktree","add","--detach",work.to_str().unwrap(),&main]);
+        git_test(
+            &repo,
+            &["worktree", "add", "--detach", work.to_str().unwrap(), &main],
+        );
         let c = candidate(head.clone());
-        let mut plan = ReviewedResolution { manifest_sha256:"digest".into(),
-            repository:c.repository.clone(),pull_request:c.pull_request,prior_tree,incoming_head:head.clone(),rename:None,
-            files:vec![ReviewedFile { path:"base.txt".into(),mode:"100644".into(),
-                base:Some(base),ours:Some(ours),theirs:Some(theirs),resolved:Some(resolved) }] };
+        let mut plan = ReviewedResolution {
+            manifest_sha256: "digest".into(),
+            repository: c.repository.clone(),
+            pull_request: c.pull_request,
+            prior_tree,
+            incoming_head: head.clone(),
+            rename: None,
+            files: vec![ReviewedFile {
+                path: "base.txt".into(),
+                mode: "100644".into(),
+                base: Some(base),
+                ours: Some(ours),
+                theirs: Some(theirs),
+                resolved: Some(resolved),
+            }],
+        };
         let original = plan.files[0].base.clone();
         plan.files[0].base = Some("a".repeat(40));
-        assert!(merge_one(&work,&c,&head,"digest",Some(&plan)).is_err());
-        assert_eq!(git_test(&work,&["rev-parse","HEAD"]),main);
+        assert!(merge_one(&work, &c, &head, "digest", Some(&plan)).is_err());
+        assert_eq!(git_test(&work, &["rev-parse", "HEAD"]), main);
         plan.files[0].base = original;
-        let merged = merge_one(&work,&c,&head,"digest",Some(&plan)).unwrap();
-        assert_ne!(merged,main);
-        assert_eq!(fs::read_to_string(work.join("base.txt")).unwrap(),"main edit\nfeature edit\n");
-        assert_eq!(fs::read_to_string(work.join("feature.txt")).unwrap(),"independent\n");
-        assert!(git_test(&work,&["show","-s","--format=%B","HEAD"]).contains("Atto-Resolution-Adapter: reviewed-content-v3"));
-        git_test(&repo,&["worktree","remove","--force",work.to_str().unwrap()]);
+        let merged = merge_one(&work, &c, &head, "digest", Some(&plan)).unwrap();
+        assert_ne!(merged, main);
+        assert_eq!(
+            fs::read_to_string(work.join("base.txt")).unwrap(),
+            "main edit\nfeature edit\n"
+        );
+        assert_eq!(
+            fs::read_to_string(work.join("feature.txt")).unwrap(),
+            "independent\n"
+        );
+        assert!(git_test(&work, &["show", "-s", "--format=%B", "HEAD"])
+            .contains("Atto-Resolution-Adapter: reviewed-content-v3"));
+        git_test(
+            &repo,
+            &["worktree", "remove", "--force", work.to_str().unwrap()],
+        );
     }
     #[test]
     fn omission_is_not_an_explicit_delete_decision() {
         let mut v = serde_json::json!({"path":"a","mode":"100644","base":"a".repeat(40),
             "ours":"b".repeat(40),"theirs":null,"resolved":null});
         assert!(serde_json::from_value::<ReviewedFile>(v.clone()).is_ok());
-        for key in ["base","ours","theirs","resolved"] {
+        for key in ["base", "ours", "theirs", "resolved"] {
             let saved = v.as_object_mut().unwrap().remove(key).unwrap();
             assert!(serde_json::from_value::<ReviewedFile>(v.clone()).is_err());
-            v.as_object_mut().unwrap().insert(key.into(),saved);
+            v.as_object_mut().unwrap().insert(key.into(), saved);
         }
     }
     #[test]
     fn reviewed_pure_divergent_rename_preserves_exact_content_and_clean_paths() {
-        for select_incoming in [false,true] {
-            let (_dir,repo)=init_repo();
-            let blob=git_test(&repo,&["rev-parse","HEAD:base.txt"]);
-            git_test(&repo,&["checkout","-qb","feature"]);
-            git_test(&repo,&["mv","base.txt","incoming.txt"]);
-            fs::write(repo.join("independent.txt"),"preserve\n").unwrap();
-            git_test(&repo,&["add","."]);
-            git_test(&repo,&["commit","-qm","incoming rename"]);
-            let head=git_test(&repo,&["rev-parse","HEAD"]);
-            git_test(&repo,&["checkout","-q","-"]);
-            git_test(&repo,&["mv","base.txt","prior.txt"]);
-            git_test(&repo,&["commit","-qm","prior rename"]);
-            let main=git_test(&repo,&["rev-parse","HEAD"]);
-            let prior_tree=git_test(&repo,&["rev-parse","HEAD^{tree}"]);
-            let work=repo.join("worktree");
-            git_test(&repo,&["worktree","add","--detach",work.to_str().unwrap(),&main]);
-            let c=candidate(head.clone());
-            let selected=if select_incoming {"incoming.txt"} else {"prior.txt"};
-            let mut plan=ReviewedResolution {manifest_sha256:"digest".into(),repository:c.repository.clone(),
-                pull_request:c.pull_request,prior_tree,incoming_head:head.clone(),files:vec![],
-                rename:Some(ReviewedRename {original_path:"base.txt".into(),prior_path:"prior.txt".into(),
-                    incoming_path:"incoming.txt".into(),selected_path:"base.txt".into(),mode:"100644".into(),blob,edited:None})};
-            assert!(merge_one(&work,&c,&head,"digest",Some(&plan)).is_err());
-            assert!(git_test(&work,&["status","--porcelain"]).is_empty());
-            plan.rename.as_mut().unwrap().selected_path=selected.into();
-            merge_one(&work,&c,&head,"digest",Some(&plan)).unwrap();
-            assert_eq!(fs::read_to_string(work.join(selected)).unwrap(),"base\n");
+        for select_incoming in [false, true] {
+            let (_dir, repo) = init_repo();
+            let blob = git_test(&repo, &["rev-parse", "HEAD:base.txt"]);
+            git_test(&repo, &["checkout", "-qb", "feature"]);
+            git_test(&repo, &["mv", "base.txt", "incoming.txt"]);
+            fs::write(repo.join("independent.txt"), "preserve\n").unwrap();
+            git_test(&repo, &["add", "."]);
+            git_test(&repo, &["commit", "-qm", "incoming rename"]);
+            let head = git_test(&repo, &["rev-parse", "HEAD"]);
+            git_test(&repo, &["checkout", "-q", "-"]);
+            git_test(&repo, &["mv", "base.txt", "prior.txt"]);
+            git_test(&repo, &["commit", "-qm", "prior rename"]);
+            let main = git_test(&repo, &["rev-parse", "HEAD"]);
+            let prior_tree = git_test(&repo, &["rev-parse", "HEAD^{tree}"]);
+            let work = repo.join("worktree");
+            git_test(
+                &repo,
+                &["worktree", "add", "--detach", work.to_str().unwrap(), &main],
+            );
+            let c = candidate(head.clone());
+            let selected = if select_incoming {
+                "incoming.txt"
+            } else {
+                "prior.txt"
+            };
+            let mut plan = ReviewedResolution {
+                manifest_sha256: "digest".into(),
+                repository: c.repository.clone(),
+                pull_request: c.pull_request,
+                prior_tree,
+                incoming_head: head.clone(),
+                files: vec![],
+                rename: Some(ReviewedRename {
+                    original_path: "base.txt".into(),
+                    prior_path: "prior.txt".into(),
+                    incoming_path: "incoming.txt".into(),
+                    selected_path: "base.txt".into(),
+                    mode: "100644".into(),
+                    blob,
+                    edited: None,
+                }),
+            };
+            assert!(merge_one(&work, &c, &head, "digest", Some(&plan)).is_err());
+            assert!(git_test(&work, &["status", "--porcelain"]).is_empty());
+            plan.rename.as_mut().unwrap().selected_path = selected.into();
+            merge_one(&work, &c, &head, "digest", Some(&plan)).unwrap();
+            assert_eq!(fs::read_to_string(work.join(selected)).unwrap(), "base\n");
             assert!(!work.join("base.txt").exists());
-            assert!(!work.join(if select_incoming {"prior.txt"} else {"incoming.txt"}).exists());
-            assert_eq!(fs::read_to_string(work.join("independent.txt")).unwrap(),"preserve\n");
-            assert!(git_test(&work,&["status","--porcelain"]).is_empty());
-            git_test(&repo,&["worktree","remove","--force",work.to_str().unwrap()]);
+            assert!(!work
+                .join(if select_incoming {
+                    "prior.txt"
+                } else {
+                    "incoming.txt"
+                })
+                .exists());
+            assert_eq!(
+                fs::read_to_string(work.join("independent.txt")).unwrap(),
+                "preserve\n"
+            );
+            assert!(git_test(&work, &["status", "--porcelain"]).is_empty());
+            git_test(
+                &repo,
+                &["worktree", "remove", "--force", work.to_str().unwrap()],
+            );
         }
     }
     #[test]
     fn reviewed_edited_rename_distinguishes_original_and_synthesized_blobs() {
-        let (_dir,repo)=init_repo();
-        let source=(0..100).map(|i| format!("line {i}\n")).collect::<String>();
-        fs::write(repo.join("base.txt"),&source).unwrap();
-        git_test(&repo,&["add","."]);
-        git_test(&repo,&["commit","-qm","long base"]);
-        let blob=git_test(&repo,&["rev-parse","HEAD:base.txt"]);
-        git_test(&repo,&["checkout","-qb","feature"]);
-        git_test(&repo,&["mv","base.txt","incoming.txt"]);
-        fs::write(repo.join("incoming.txt"),source.replace("line 80\n","incoming 80\n")).unwrap();
-        fs::write(repo.join("independent.txt"),"preserve\n").unwrap();
-        git_test(&repo,&["add","."]);
-        git_test(&repo,&["commit","-qm","incoming edited rename"]);
-        let head=git_test(&repo,&["rev-parse","HEAD"]);
-        let incoming_blob=git_test(&repo,&["rev-parse","HEAD:incoming.txt"]);
-        git_test(&repo,&["checkout","-q","-"]);
-        git_test(&repo,&["mv","base.txt","prior.txt"]);
-        fs::write(repo.join("prior.txt"),source.replace("line 20\n","prior 20\n")).unwrap();
-        git_test(&repo,&["add","."]);
-        git_test(&repo,&["commit","-qm","prior edited rename"]);
-        let main=git_test(&repo,&["rev-parse","HEAD"]);
-        let prior_blob=git_test(&repo,&["rev-parse","HEAD:prior.txt"]);
-        let prior_tree=git_test(&repo,&["rev-parse","HEAD^{tree}"]);
-        let tmp=repo.join("reviewed.tmp");
-        let combined=source.replace("line 20\n","prior 20\n").replace("line 80\n","incoming 80\n");
-        fs::write(&tmp,&combined).unwrap();
-        let merged_stage_blob=git_test(&repo,&["hash-object","-w","reviewed.tmp"]);
+        let (_dir, repo) = init_repo();
+        let source = (0..100).map(|i| format!("line {i}\n")).collect::<String>();
+        fs::write(repo.join("base.txt"), &source).unwrap();
+        git_test(&repo, &["add", "."]);
+        git_test(&repo, &["commit", "-qm", "long base"]);
+        let blob = git_test(&repo, &["rev-parse", "HEAD:base.txt"]);
+        git_test(&repo, &["checkout", "-qb", "feature"]);
+        git_test(&repo, &["mv", "base.txt", "incoming.txt"]);
+        fs::write(
+            repo.join("incoming.txt"),
+            source.replace("line 80\n", "incoming 80\n"),
+        )
+        .unwrap();
+        fs::write(repo.join("independent.txt"), "preserve\n").unwrap();
+        git_test(&repo, &["add", "."]);
+        git_test(&repo, &["commit", "-qm", "incoming edited rename"]);
+        let head = git_test(&repo, &["rev-parse", "HEAD"]);
+        let incoming_blob = git_test(&repo, &["rev-parse", "HEAD:incoming.txt"]);
+        git_test(&repo, &["checkout", "-q", "-"]);
+        git_test(&repo, &["mv", "base.txt", "prior.txt"]);
+        fs::write(
+            repo.join("prior.txt"),
+            source.replace("line 20\n", "prior 20\n"),
+        )
+        .unwrap();
+        git_test(&repo, &["add", "."]);
+        git_test(&repo, &["commit", "-qm", "prior edited rename"]);
+        let main = git_test(&repo, &["rev-parse", "HEAD"]);
+        let prior_blob = git_test(&repo, &["rev-parse", "HEAD:prior.txt"]);
+        let prior_tree = git_test(&repo, &["rev-parse", "HEAD^{tree}"]);
+        let tmp = repo.join("reviewed.tmp");
+        let combined = source
+            .replace("line 20\n", "prior 20\n")
+            .replace("line 80\n", "incoming 80\n");
+        fs::write(&tmp, &combined).unwrap();
+        let merged_stage_blob = git_test(&repo, &["hash-object", "-w", "reviewed.tmp"]);
         fs::remove_file(tmp).unwrap();
-        let work=repo.join("worktree");
-        git_test(&repo,&["worktree","add","--detach",work.to_str().unwrap(),&main]);
-        let c=candidate(head.clone());
-        let mut plan=ReviewedResolution {manifest_sha256:"digest".into(),repository:c.repository.clone(),
-            pull_request:c.pull_request,prior_tree,incoming_head:head.clone(),files:vec![],
-            rename:Some(ReviewedRename {original_path:"base.txt".into(),prior_path:"prior.txt".into(),
-                incoming_path:"incoming.txt".into(),selected_path:"incoming.txt".into(),mode:"100644".into(),blob,
-                edited:Some(EditedRename {prior_blob:prior_blob.clone(),incoming_blob,merged_stage_blob:prior_blob})})};
-        assert!(merge_one(&work,&c,&head,"digest",Some(&plan)).is_err());
-        assert!(git_test(&work,&["status","--porcelain"]).is_empty());
-        plan.rename.as_mut().unwrap().edited.as_mut().unwrap().merged_stage_blob=merged_stage_blob;
-        merge_one(&work,&c,&head,"digest",Some(&plan)).unwrap();
-        assert_eq!(fs::read_to_string(work.join("incoming.txt")).unwrap(),combined);
-        assert_eq!(fs::read_to_string(work.join("independent.txt")).unwrap(),"preserve\n");
+        let work = repo.join("worktree");
+        git_test(
+            &repo,
+            &["worktree", "add", "--detach", work.to_str().unwrap(), &main],
+        );
+        let c = candidate(head.clone());
+        let mut plan = ReviewedResolution {
+            manifest_sha256: "digest".into(),
+            repository: c.repository.clone(),
+            pull_request: c.pull_request,
+            prior_tree,
+            incoming_head: head.clone(),
+            files: vec![],
+            rename: Some(ReviewedRename {
+                original_path: "base.txt".into(),
+                prior_path: "prior.txt".into(),
+                incoming_path: "incoming.txt".into(),
+                selected_path: "incoming.txt".into(),
+                mode: "100644".into(),
+                blob,
+                edited: Some(EditedRename {
+                    prior_blob: prior_blob.clone(),
+                    incoming_blob,
+                    merged_stage_blob: prior_blob,
+                }),
+            }),
+        };
+        assert!(merge_one(&work, &c, &head, "digest", Some(&plan)).is_err());
+        assert!(git_test(&work, &["status", "--porcelain"]).is_empty());
+        plan.rename
+            .as_mut()
+            .unwrap()
+            .edited
+            .as_mut()
+            .unwrap()
+            .merged_stage_blob = merged_stage_blob;
+        merge_one(&work, &c, &head, "digest", Some(&plan)).unwrap();
+        assert_eq!(
+            fs::read_to_string(work.join("incoming.txt")).unwrap(),
+            combined
+        );
+        assert_eq!(
+            fs::read_to_string(work.join("independent.txt")).unwrap(),
+            "preserve\n"
+        );
         assert!(!work.join("prior.txt").exists());
-        assert!(git_test(&work,&["status","--porcelain"]).is_empty());
-        git_test(&repo,&["worktree","remove","--force",work.to_str().unwrap()]);
+        assert!(git_test(&work, &["status", "--porcelain"]).is_empty());
+        git_test(
+            &repo,
+            &["worktree", "remove", "--force", work.to_str().unwrap()],
+        );
     }
     #[test]
     fn reviewed_add_add_requires_absent_base_and_retained_blob() {
         let (_dir, repo) = init_repo();
-        git_test(&repo,&["checkout","-qb","feature"]);
-        fs::write(repo.join("new.txt"),"theirs\n").unwrap();
-        fs::write(repo.join("independent.txt"),"preserve\n").unwrap();
-        git_test(&repo,&["add","."]);
-        git_test(&repo,&["commit","-qm","feature"]);
-        let head=git_test(&repo,&["rev-parse","HEAD"]);
-        let theirs=git_test(&repo,&["rev-parse","HEAD:new.txt"]);
-        git_test(&repo,&["checkout","-q","-"]);
-        fs::write(repo.join("new.txt"),"ours\n").unwrap();
-        git_test(&repo,&["add","."]);
-        git_test(&repo,&["commit","-qm","main"]);
-        let main=git_test(&repo,&["rev-parse","HEAD"]);
-        let prior_tree=git_test(&repo,&["rev-parse","HEAD^{tree}"]);
-        let ours=git_test(&repo,&["rev-parse","HEAD:new.txt"]);
-        let tmp=repo.join("resolution.tmp");
-        fs::write(&tmp,"ours\ntheirs\n").unwrap();
-        let resolved=git_test(&repo,&["hash-object","-w","resolution.tmp"]);
+        git_test(&repo, &["checkout", "-qb", "feature"]);
+        fs::write(repo.join("new.txt"), "theirs\n").unwrap();
+        fs::write(repo.join("independent.txt"), "preserve\n").unwrap();
+        git_test(&repo, &["add", "."]);
+        git_test(&repo, &["commit", "-qm", "feature"]);
+        let head = git_test(&repo, &["rev-parse", "HEAD"]);
+        let theirs = git_test(&repo, &["rev-parse", "HEAD:new.txt"]);
+        git_test(&repo, &["checkout", "-q", "-"]);
+        fs::write(repo.join("new.txt"), "ours\n").unwrap();
+        git_test(&repo, &["add", "."]);
+        git_test(&repo, &["commit", "-qm", "main"]);
+        let main = git_test(&repo, &["rev-parse", "HEAD"]);
+        let prior_tree = git_test(&repo, &["rev-parse", "HEAD^{tree}"]);
+        let ours = git_test(&repo, &["rev-parse", "HEAD:new.txt"]);
+        let tmp = repo.join("resolution.tmp");
+        fs::write(&tmp, "ours\ntheirs\n").unwrap();
+        let resolved = git_test(&repo, &["hash-object", "-w", "resolution.tmp"]);
         fs::remove_file(tmp).unwrap();
-        let c=candidate(head.clone());
-        let work=repo.join("worktree");
-        git_test(&repo,&["worktree","add","--detach",work.to_str().unwrap(),&main]);
-        let mut plan=ReviewedResolution { manifest_sha256:"digest".into(),repository:c.repository.clone(),
-            pull_request:c.pull_request,prior_tree,incoming_head:head.clone(),rename:None,files:vec![
-                ReviewedFile {path:"new.txt".into(),mode:"100644".into(),base:None,
-                    ours:Some(ours.clone()),theirs:Some(theirs),resolved:None}] };
-        assert!(merge_one(&work,&c,&head,"digest",Some(&plan)).is_err());
-        assert_eq!(git_test(&work,&["rev-parse","HEAD"]),main);
-        assert!(git_test(&work,&["status","--porcelain"]).is_empty());
-        plan.files[0].resolved=Some(resolved);
-        plan.files[0].base=Some(ours);
-        assert!(merge_one(&work,&c,&head,"digest",Some(&plan)).is_err());
-        plan.files[0].base=None;
-        merge_one(&work,&c,&head,"digest",Some(&plan)).unwrap();
-        assert_eq!(fs::read_to_string(work.join("new.txt")).unwrap(),"ours\ntheirs\n");
-        assert_eq!(fs::read_to_string(work.join("independent.txt")).unwrap(),"preserve\n");
-        assert!(git_test(&work,&["status","--porcelain"]).is_empty());
-        git_test(&repo,&["worktree","remove","--force",work.to_str().unwrap()]);
+        let c = candidate(head.clone());
+        let work = repo.join("worktree");
+        git_test(
+            &repo,
+            &["worktree", "add", "--detach", work.to_str().unwrap(), &main],
+        );
+        let mut plan = ReviewedResolution {
+            manifest_sha256: "digest".into(),
+            repository: c.repository.clone(),
+            pull_request: c.pull_request,
+            prior_tree,
+            incoming_head: head.clone(),
+            rename: None,
+            files: vec![ReviewedFile {
+                path: "new.txt".into(),
+                mode: "100644".into(),
+                base: None,
+                ours: Some(ours.clone()),
+                theirs: Some(theirs),
+                resolved: None,
+            }],
+        };
+        assert!(merge_one(&work, &c, &head, "digest", Some(&plan)).is_err());
+        assert_eq!(git_test(&work, &["rev-parse", "HEAD"]), main);
+        assert!(git_test(&work, &["status", "--porcelain"]).is_empty());
+        plan.files[0].resolved = Some(resolved);
+        plan.files[0].base = Some(ours);
+        assert!(merge_one(&work, &c, &head, "digest", Some(&plan)).is_err());
+        plan.files[0].base = None;
+        merge_one(&work, &c, &head, "digest", Some(&plan)).unwrap();
+        assert_eq!(
+            fs::read_to_string(work.join("new.txt")).unwrap(),
+            "ours\ntheirs\n"
+        );
+        assert_eq!(
+            fs::read_to_string(work.join("independent.txt")).unwrap(),
+            "preserve\n"
+        );
+        assert!(git_test(&work, &["status", "--porcelain"]).is_empty());
+        git_test(
+            &repo,
+            &["worktree", "remove", "--force", work.to_str().unwrap()],
+        );
     }
     #[test]
     fn explicit_modify_delete_preserves_independent_addition() {
-        for delete_on_incoming in [true,false] {
-            for keep in [true,false] {
+        for delete_on_incoming in [true, false] {
+            for keep in [true, false] {
                 let (_dir, repo) = init_repo();
-                let base = git_test(&repo,&["rev-parse","HEAD:base.txt"]);
-                git_test(&repo,&["checkout","-qb","feature"]);
-                if delete_on_incoming { git_test(&repo,&["rm","base.txt"]); }
-                else { fs::write(repo.join("base.txt"),"modified\n").unwrap(); }
-                fs::write(repo.join("independent.txt"),"preserve\n").unwrap();
-                git_test(&repo,&["add","."]);
-                git_test(&repo,&["commit","-qm","feature"]);
-                let head = git_test(&repo,&["rev-parse","HEAD"]);
-                let theirs = if delete_on_incoming { None } else { Some(git_test(&repo,&["rev-parse","HEAD:base.txt"])) };
-                git_test(&repo,&["checkout","-q","-"]);
-                if delete_on_incoming { fs::write(repo.join("base.txt"),"modified\n").unwrap(); }
-                else { git_test(&repo,&["rm","base.txt"]); }
-                git_test(&repo,&["add","."]);
-                git_test(&repo,&["commit","-qm","main"]);
-                let main = git_test(&repo,&["rev-parse","HEAD"]);
-                let prior_tree = git_test(&repo,&["rev-parse","HEAD^{tree}"]);
-                let ours = if delete_on_incoming { Some(git_test(&repo,&["rev-parse","HEAD:base.txt"])) } else { None };
-                let resolved = if keep { ours.clone().or(theirs.clone()) } else { None };
+                let base = git_test(&repo, &["rev-parse", "HEAD:base.txt"]);
+                git_test(&repo, &["checkout", "-qb", "feature"]);
+                if delete_on_incoming {
+                    git_test(&repo, &["rm", "base.txt"]);
+                } else {
+                    fs::write(repo.join("base.txt"), "modified\n").unwrap();
+                }
+                fs::write(repo.join("independent.txt"), "preserve\n").unwrap();
+                git_test(&repo, &["add", "."]);
+                git_test(&repo, &["commit", "-qm", "feature"]);
+                let head = git_test(&repo, &["rev-parse", "HEAD"]);
+                let theirs = if delete_on_incoming {
+                    None
+                } else {
+                    Some(git_test(&repo, &["rev-parse", "HEAD:base.txt"]))
+                };
+                git_test(&repo, &["checkout", "-q", "-"]);
+                if delete_on_incoming {
+                    fs::write(repo.join("base.txt"), "modified\n").unwrap();
+                } else {
+                    git_test(&repo, &["rm", "base.txt"]);
+                }
+                git_test(&repo, &["add", "."]);
+                git_test(&repo, &["commit", "-qm", "main"]);
+                let main = git_test(&repo, &["rev-parse", "HEAD"]);
+                let prior_tree = git_test(&repo, &["rev-parse", "HEAD^{tree}"]);
+                let ours = if delete_on_incoming {
+                    Some(git_test(&repo, &["rev-parse", "HEAD:base.txt"]))
+                } else {
+                    None
+                };
+                let resolved = if keep {
+                    ours.clone().or(theirs.clone())
+                } else {
+                    None
+                };
                 let c = candidate(head.clone());
-                let plan = ReviewedResolution { manifest_sha256:"digest".into(), repository:c.repository.clone(),
-                    pull_request:c.pull_request,prior_tree,incoming_head:head.clone(),rename:None,
-                    files:vec![ReviewedFile { path:"base.txt".into(),mode:"100644".into(),base:Some(base),ours,theirs,resolved }] };
+                let plan = ReviewedResolution {
+                    manifest_sha256: "digest".into(),
+                    repository: c.repository.clone(),
+                    pull_request: c.pull_request,
+                    prior_tree,
+                    incoming_head: head.clone(),
+                    rename: None,
+                    files: vec![ReviewedFile {
+                        path: "base.txt".into(),
+                        mode: "100644".into(),
+                        base: Some(base),
+                        ours,
+                        theirs,
+                        resolved,
+                    }],
+                };
                 let work = repo.join("worktree");
-                git_test(&repo,&["worktree","add","--detach",work.to_str().unwrap(),&main]);
-                merge_one(&work,&c,&head,"digest",Some(&plan)).unwrap();
-                assert_eq!(work.join("base.txt").exists(),keep);
-                assert_eq!(fs::read_to_string(work.join("independent.txt")).unwrap(),"preserve\n");
-                assert!(git_test(&work,&["status","--porcelain"]).is_empty());
-                git_test(&repo,&["worktree","remove","--force",work.to_str().unwrap()]);
+                git_test(
+                    &repo,
+                    &["worktree", "add", "--detach", work.to_str().unwrap(), &main],
+                );
+                merge_one(&work, &c, &head, "digest", Some(&plan)).unwrap();
+                assert_eq!(work.join("base.txt").exists(), keep);
+                assert_eq!(
+                    fs::read_to_string(work.join("independent.txt")).unwrap(),
+                    "preserve\n"
+                );
+                assert!(git_test(&work, &["status", "--porcelain"]).is_empty());
+                git_test(
+                    &repo,
+                    &["worktree", "remove", "--force", work.to_str().unwrap()],
+                );
             }
         }
     }
@@ -1258,7 +1643,10 @@ mod tests {
         git_test(&repo, &["commit", "-qm", "replacement"]);
         let replacement = git_test(&repo, &["rev-parse", "HEAD"]);
         git_test(&repo, &["replace", &original, &replacement]);
-        assert_eq!(txt(&repo, ["rev-parse", &format!("{original}^{{tree}}")]).unwrap(), tree);
+        assert_eq!(
+            txt(&repo, ["rev-parse", &format!("{original}^{{tree}}")]).unwrap(),
+            tree
+        );
     }
     #[test]
     fn rejects_executable_local_git_settings() {
@@ -1315,7 +1703,8 @@ mod tests {
         assert!(verify_changed_paths(&repo, &base, &head, &paths).is_ok());
         assert!(verify_changed_paths(&repo, &advanced, &head, &paths).is_ok());
         assert!(verify_changed_paths(&repo, &advanced, &head, &paths[1..]).is_err());
-        let mut extra = paths.clone(); extra.push("base-only.txt".into());
+        let mut extra = paths.clone();
+        extra.push("base-only.txt".into());
         assert!(verify_changed_paths(&repo, &advanced, &head, &extra).is_err());
         assert!(verify_changed_paths(&repo, &advanced, &head, &[]).is_err());
     }
@@ -1337,23 +1726,28 @@ mod tests {
                 strategy: "dry-run".into(),
                 dry_run: true,
                 batches: vec![Batch {
-                    index: 0, repository: "atto-lang/test".into(),
-                    base_sha: "a".repeat(40), candidates,
+                    index: 0,
+                    repository: "atto-lang/test".into(),
+                    base_sha: "a".repeat(40),
+                    candidates,
                 }],
                 blocked: vec![],
             };
             Manifest {
-                manifest_sha256: format!("{:x}", Sha256::digest(serde_json::to_vec(&body).unwrap())),
+                manifest_sha256: format!(
+                    "{:x}",
+                    Sha256::digest(serde_json::to_vec(&body).unwrap())
+                ),
                 body,
             }
         }
-        assert!(batch_for(&manifest(&["src"],Some(&["src/lib.rs"])),0).is_err());
-        assert!(batch_for(&manifest(&["src/lib.rs"],Some(&["src"])),0).is_err());
-        assert!(batch_for(&manifest(&["src/a.rs"],Some(&["src/b.rs"])),0).is_ok());
-        assert!(batch_for(&manifest(&["src","src/lib.rs"],None),0).is_ok());
-        assert!(batch_for(&manifest(&[],None),0).is_err());
-        assert!(batch_for(&manifest(&["a/../b"],None),0).is_err());
-        assert!(batch_for(&manifest(&["a","a"],None),0).is_err());
+        assert!(batch_for(&manifest(&["src"], Some(&["src/lib.rs"])), 0).is_err());
+        assert!(batch_for(&manifest(&["src/lib.rs"], Some(&["src"])), 0).is_err());
+        assert!(batch_for(&manifest(&["src/a.rs"], Some(&["src/b.rs"])), 0).is_ok());
+        assert!(batch_for(&manifest(&["src", "src/lib.rs"], None), 0).is_ok());
+        assert!(batch_for(&manifest(&[], None), 0).is_err());
+        assert!(batch_for(&manifest(&["a/../b"], None), 0).is_err());
+        assert!(batch_for(&manifest(&["a", "a"], None), 0).is_err());
     }
     #[test]
     fn manifest_digest_rejects_mutation() {

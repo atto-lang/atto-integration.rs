@@ -76,10 +76,14 @@ pub enum CandidateError {
 /// Prefix pairs within ONE candidate are legal (file/directory replacement).
 pub fn valid_path_inventory(paths: &[String]) -> bool {
     let mut seen = BTreeSet::new();
-    !paths.is_empty() && paths.iter().all(|path|
-        !path.contains('\0')
-            && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
-            && seen.insert(path))
+    !paths.is_empty()
+        && paths.iter().all(|path| {
+            !path.contains('\0')
+                && path
+                    .split('/')
+                    .all(|part| !part.is_empty() && part != "." && part != "..")
+                && seen.insert(path)
+        })
 }
 
 /// Conservative cross-candidate overlap: identical path or component ancestor.
@@ -87,12 +91,20 @@ pub fn valid_path_inventory(paths: &[String]) -> bool {
 /// O(incoming path components * log(prior paths)), no raw string-prefix aliasing.
 pub fn changed_paths_overlap(prior: &BTreeSet<String>, incoming: &[String]) -> bool {
     incoming.iter().any(|path| {
-        if prior.contains(path) { return true; }
-        if path.match_indices('/').any(|(i, _)| prior.contains(&path[..i])) {
+        if prior.contains(path) {
+            return true;
+        }
+        if path
+            .match_indices('/')
+            .any(|(i, _)| prior.contains(&path[..i]))
+        {
             return true;
         }
         let prefix = format!("{path}/");
-        prior.range(prefix.clone()..).next().is_some_and(|p| p.starts_with(&prefix))
+        prior
+            .range(prefix.clone()..)
+            .next()
+            .is_some_and(|p| p.starts_with(&prefix))
     })
 }
 
@@ -114,21 +126,25 @@ mod tests {
     #[test]
     fn component_overlap_and_inventory_controls() {
         let set = |p: &str| BTreeSet::from([p.to_owned()]);
-        for (a,b,want) in [
-            ("src","src/lib.rs",true), ("src/lib.rs","src",true),
-            ("a","a",true), ("a/b","a/b/c",true),
-            ("a","ab/c",false), ("a/b","a/bb",false),
-            ("src/a.rs","src/b.rs",false), ("é","e\u{301}/x",false),
+        for (a, b, want) in [
+            ("src", "src/lib.rs", true),
+            ("src/lib.rs", "src", true),
+            ("a", "a", true),
+            ("a/b", "a/b/c", true),
+            ("a", "ab/c", false),
+            ("a/b", "a/bb", false),
+            ("src/a.rs", "src/b.rs", false),
+            ("é", "e\u{301}/x", false),
         ] {
-            assert_eq!(changed_paths_overlap(&set(a), &[b.into()]),want);
-            assert_eq!(changed_paths_overlap(&set(b), &[a.into()]),want);
+            assert_eq!(changed_paths_overlap(&set(a), &[b.into()]), want);
+            assert_eq!(changed_paths_overlap(&set(b), &[a.into()]), want);
         }
         assert!(!valid_path_inventory(&[]));
-        for p in ["","/a","a/","a//b","a/./b","a/../b","a\0b"] {
+        for p in ["", "/a", "a/", "a//b", "a/./b", "a/../b", "a\0b"] {
             assert!(!valid_path_inventory(&[p.into()]));
         }
-        assert!(!valid_path_inventory(&["a".into(),"a".into()]));
-        assert!(valid_path_inventory(&["a".into(),"a/b".into()]));
+        assert!(!valid_path_inventory(&["a".into(), "a".into()]));
+        assert!(valid_path_inventory(&["a".into(), "a/b".into()]));
     }
     #[test]
     fn valid_candidate() {

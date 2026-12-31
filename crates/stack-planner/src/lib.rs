@@ -1,5 +1,5 @@
 //! Conservative batches: no dependency pair or overlapping paths in one batch.
-use atto_integration_core::{ChangeCandidate, changed_paths_overlap, valid_path_inventory};
+use atto_integration_core::{changed_paths_overlap, valid_path_inventory, ChangeCandidate};
 use dependency_graph::{topological_order, GraphError};
 use std::collections::BTreeSet;
 use thiserror::Error;
@@ -28,7 +28,8 @@ pub fn plan_batches(items: &[ChangeCandidate]) -> Result<Vec<IntegrationBatch>, 
         })?;
         if !valid_path_inventory(&c.changed_paths) {
             return Err(PlannerError::InvalidCandidate {
-                candidate: c.id.clone(), reason: "invalid or empty path inventory".into(),
+                candidate: c.id.clone(),
+                reason: "invalid or empty path inventory".into(),
             });
         }
     }
@@ -138,15 +139,31 @@ mod tests {
     }
     #[test]
     fn separates_directory_file_overlaps_and_rename_sources() {
-        for (a,b) in [("src","src/lib.rs"),("src/lib.rs","src")] {
-            assert_eq!(plan_batches(&[c("a",a,&[]),c("b",b,&[])]).unwrap().len(),2);
+        for (a, b) in [("src", "src/lib.rs"), ("src/lib.rs", "src")] {
+            assert_eq!(
+                plan_batches(&[c("a", a, &[]), c("b", b, &[])])
+                    .unwrap()
+                    .len(),
+                2
+            );
         }
-        let mut rename = c("a","new.rs",&[]);
+        let mut rename = c("a", "new.rs", &[]);
         rename.changed_paths.push("old.rs".into());
-        assert_eq!(plan_batches(&[rename,c("b","old.rs",&[])]).unwrap().len(),2);
-        assert_eq!(plan_batches(&[c("a","src/a.rs",&[]),c("b","src/b.rs",&[])]).unwrap().len(),1);
-        assert!(plan_batches(&[c("a","a/../b",&[])]).is_err());
-        let mut empty = c("a","a",&[]); empty.changed_paths.clear();
+        assert_eq!(
+            plan_batches(&[rename, c("b", "old.rs", &[])])
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            plan_batches(&[c("a", "src/a.rs", &[]), c("b", "src/b.rs", &[])])
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(plan_batches(&[c("a", "a/../b", &[])]).is_err());
+        let mut empty = c("a", "a", &[]);
+        empty.changed_paths.clear();
         assert!(plan_batches(&[empty]).is_err());
     }
     #[test]

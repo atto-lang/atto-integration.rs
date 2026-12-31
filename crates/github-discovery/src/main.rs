@@ -120,7 +120,8 @@ impl Github {
             client: Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(std::time::Duration::from_secs(30))
-                .default_headers(headers).build()?,
+                .default_headers(headers)
+                .build()?,
         })
     }
 
@@ -161,7 +162,10 @@ impl Github {
                 if total >= (PER_PAGE * 10) as u64 {
                     return Err("Actions inventory reaches provider pagination bound".into());
                 }
-                if expected_total.replace(total).is_some_and(|prior| prior != total) {
+                if expected_total
+                    .replace(total)
+                    .is_some_and(|prior| prior != total)
+                {
                     return Err("Actions inventory changed during pagination".into());
                 }
             }
@@ -201,11 +205,16 @@ impl Github {
             if !same_pull_observation(&listed, &raw) {
                 return Err("PR changed since listing".into());
             }
-            let head_sha = raw["head"]["sha"].as_str().filter(|s| valid_oid(s))
-                .ok_or("invalid PR head")?.to_owned();
+            let head_sha = raw["head"]["sha"]
+                .as_str()
+                .filter(|s| valid_oid(s))
+                .ok_or("invalid PR head")?
+                .to_owned();
             let files_url = format!("{API}/repos/{encoded}/pulls/{number}/files");
             let files = self.array_pages(&files_url, None).await?;
-            let changed_count = raw["changed_files"].as_u64().ok_or("missing changed-file count")?;
+            let changed_count = raw["changed_files"]
+                .as_u64()
+                .ok_or("missing changed-file count")?;
             let changed_paths = complete_changed_paths(&files, changed_count)?;
             let runs_url = format!(
                 "{API}/repos/{encoded}/actions/runs?head_sha={head_sha}&event=pull_request"
@@ -221,7 +230,9 @@ impl Github {
                 let run_url = format!("{API}/repos/{encoded}/actions/runs/{run_id}");
                 let run: Value = self.get(&run_url).await?.json().await?;
                 let attempt = positive_attempt(&run)?;
-                if !same_run_observation(listed, &run) || run["head_sha"].as_str() != Some(head_sha.as_str()) {
+                if !same_run_observation(listed, &run)
+                    || run["head_sha"].as_str() != Some(head_sha.as_str())
+                {
                     return Err("workflow changed since listing or wrong head".into());
                 }
                 let jobs_url = format!("{run_url}/attempts/{attempt}/jobs");
@@ -234,7 +245,8 @@ impl Github {
                     if !seen_jobs.insert(parsed.id) {
                         return Err("duplicate job during pagination".into());
                     }
-                    total_executed_steps = total_executed_steps.checked_add(parsed.executed_steps)
+                    total_executed_steps = total_executed_steps
+                        .checked_add(parsed.executed_steps)
                         .ok_or("step count overflow")?;
                     jobs.push(parsed);
                 }
@@ -259,9 +271,13 @@ impl Github {
             }
             let reviews_url = format!("{API}/repos/{encoded}/pulls/{number}/reviews");
             let raw_reviews = self.array_pages(&reviews_url, None).await?;
-            let author = raw["user"]["login"].as_str().filter(|s| !s.is_empty()).ok_or("PR missing author")?;
+            let author = raw["user"]["login"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("PR missing author")?;
             let author_id = positive_id(&raw["user"], "id")?;
-            let approved_reviewers = exact_head_approvals(&raw_reviews, author, author_id, &head_sha)?;
+            let approved_reviewers =
+                exact_head_approvals(&raw_reviews, author, author_id, &head_sha)?;
             // A review can change without the PR head moving. Re-read the complete inventory.
             if raw_reviews != self.array_pages(&reviews_url, None).await? {
                 return Err("reviews changed during evidence collection".into());
@@ -275,7 +291,8 @@ impl Github {
             if !same_pull_observation(&raw, &refreshed)
                 || refreshed["changed_files"].as_u64() != Some(changed_count)
                 || raw.get("mergeable") != refreshed.get("mergeable")
-                || raw.get("merged") != refreshed.get("merged") {
+                || raw.get("merged") != refreshed.get("merged")
+            {
                 return Err("PR changed during evidence collection".into());
             }
             let body = raw["body"].as_str().unwrap_or_default().to_owned();
@@ -325,24 +342,35 @@ impl Github {
 // Git paths are exact UTF-8 strings here, not normalized OS paths.
 // Reject an ambiguous inventory rather than quietly dropping an entry.
 fn valid_changed_path(path: &str) -> bool {
-    !path.contains('\0') && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+    !path.contains('\0')
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
-fn complete_changed_paths(files: &[Value], expected_count: u64) -> Result<Vec<String>, Box<dyn Error>> {
+fn complete_changed_paths(
+    files: &[Value],
+    expected_count: u64,
+) -> Result<Vec<String>, Box<dyn Error>> {
     if u64::try_from(files.len())? != expected_count {
         return Err("incomplete changed-file inventory".into());
     }
     let mut destinations = std::collections::BTreeSet::new();
     let mut touched = std::collections::BTreeSet::new();
     for file in files {
-        let path = file["filename"].as_str().filter(|s| valid_changed_path(s)).ok_or("invalid changed filename")?;
+        let path = file["filename"]
+            .as_str()
+            .filter(|s| valid_changed_path(s))
+            .ok_or("invalid changed filename")?;
         if !destinations.insert(path) {
             return Err("duplicate changed filename".into());
         }
         touched.insert(path.to_owned());
         match file["status"].as_str() {
             Some("renamed" | "copied") => {
-                let previous = file["previous_filename"].as_str().filter(|s| valid_changed_path(s) && *s != path)
+                let previous = file["previous_filename"]
+                    .as_str()
+                    .filter(|s| valid_changed_path(s) && *s != path)
                     .ok_or("invalid previous filename")?;
                 touched.insert(previous.to_owned());
             }
@@ -359,21 +387,39 @@ fn complete_changed_paths(files: &[Value], expected_count: u64) -> Result<Vec<St
 
 fn valid_oid(s: &str) -> bool {
     (s.len() == 40 || s.len() == 64)
-        && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         && s.bytes().any(|b| b != b'0')
 }
 fn same_pull_observation(a: &Value, b: &Value) -> bool {
     ["number", "state", "draft", "updated_at", "body", "labels"]
-        .iter().all(|key| a.get(*key).is_some() && a.get(*key) == b.get(*key))
-        && ["/head/sha", "/head/ref", "/head/repo/id", "/base/sha", "/base/ref", "/base/repo/id", "/user/login", "/user/id"]
-            .iter().all(|key| a.pointer(*key).is_some() && a.pointer(*key) == b.pointer(*key))
+        .iter()
+        .all(|key| a.get(*key).is_some() && a.get(*key) == b.get(*key))
+        && [
+            "/head/sha",
+            "/head/ref",
+            "/head/repo/id",
+            "/base/sha",
+            "/base/ref",
+            "/base/repo/id",
+            "/user/login",
+            "/user/id",
+        ]
+        .iter()
+        .all(|key| a.pointer(key).is_some() && a.pointer(key) == b.pointer(key))
 }
 // GitHub review submission timestamps use canonical UTC seconds. Reject malformed
 // values rather than allowing arbitrary strings to determine review precedence.
 fn canonical_review_time(s: &str) -> bool {
     let b = s.as_bytes();
-    if b.len() != 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T'
-        || b[13] != b':' || b[16] != b':' || b[19] != b'Z' {
+    if b.len() != 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || b[19] != b'Z'
+    {
         return false;
     }
     let number = |a: usize, z: usize| -> Option<u32> {
@@ -381,9 +427,16 @@ fn canonical_review_time(s: &str) -> bool {
             c.is_ascii_digit().then(|| v * 10 + u32::from(*c - b'0'))
         })
     };
-    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) =
-        (number(0, 4), number(5, 7), number(8, 10), number(11, 13), number(14, 16), number(17, 19))
-    else { return false; };
+    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) = (
+        number(0, 4),
+        number(5, 7),
+        number(8, 10),
+        number(11, 13),
+        number(14, 16),
+        number(17, 19),
+    ) else {
+        return false;
+    };
     let days = match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
@@ -396,7 +449,12 @@ fn canonical_review_time(s: &str) -> bool {
 
 // Observations only: neither the current-head list nor a GitHub login proves
 // trusted reviewer role, a persistent eligible human approval, or merge authority.
-fn exact_head_approvals(reviews: &[Value], author: &str, author_id: u64, head: &str) -> Result<Vec<String>, Box<dyn Error>> {
+fn exact_head_approvals(
+    reviews: &[Value],
+    author: &str,
+    author_id: u64,
+    head: &str,
+) -> Result<Vec<String>, Box<dyn Error>> {
     let mut ids = std::collections::BTreeSet::new();
     let mut logins = std::collections::BTreeMap::<String, u64>::new();
     let mut accounts = std::collections::BTreeMap::<u64, String>::new();
@@ -405,22 +463,42 @@ fn exact_head_approvals(reviews: &[Value], author: &str, author_id: u64, head: &
     accounts.insert(author_id, author.to_ascii_lowercase());
     for review in reviews {
         let id = positive_id(review, "id")?;
-        if !ids.insert(id) { return Err("duplicate review identity".into()); }
+        if !ids.insert(id) {
+            return Err("duplicate review identity".into());
+        }
         let state = review["state"].as_str().ok_or("missing review state")?;
-        if matches!(state, "COMMENTED" | "PENDING") { continue; }
+        if matches!(state, "COMMENTED" | "PENDING") {
+            continue;
+        }
         if !matches!(state, "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED") {
             return Err("unknown review state".into());
         }
-        let user = review["user"]["login"].as_str().filter(|s| !s.trim().is_empty() && s.trim() == *s).ok_or("missing reviewer")?;
+        let user = review["user"]["login"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty() && s.trim() == *s)
+            .ok_or("missing reviewer")?;
         let user_id = positive_id(&review["user"], "id")?;
         let key = user.to_ascii_lowercase();
-        if logins.insert(key.clone(), user_id).is_some_and(|prior| prior != user_id)
-            || accounts.insert(user_id, key.clone()).is_some_and(|prior| prior != key) {
+        if logins
+            .insert(key.clone(), user_id)
+            .is_some_and(|prior| prior != user_id)
+            || accounts
+                .insert(user_id, key.clone())
+                .is_some_and(|prior| prior != key)
+        {
             return Err("inconsistent reviewer account identity".into());
         }
-        if user_id == author_id { continue; }
-        let time = review["submitted_at"].as_str().filter(|s| canonical_review_time(s)).ok_or("invalid review timestamp")?;
-        let commit = review["commit_id"].as_str().filter(|s| valid_oid(s)).ok_or("invalid reviewed commit")?;
+        if user_id == author_id {
+            continue;
+        }
+        let time = review["submitted_at"]
+            .as_str()
+            .filter(|s| canonical_review_time(s))
+            .ok_or("invalid review timestamp")?;
+        let commit = review["commit_id"]
+            .as_str()
+            .filter(|s| valid_oid(s))
+            .ok_or("invalid reviewed commit")?;
         let approves_head = state == "APPROVED" && commit == head;
         // Review IDs establish identity, not independently authenticated chronology.
         // All decisive reviews at the latest UTC second must approve this head.
@@ -446,19 +524,40 @@ fn exact_head_approvals(reviews: &[Value], author: &str, author_id: u64, head: &
     Ok(approved)
 }
 fn positive_id(value: &Value, field: &str) -> Result<u64, Box<dyn Error>> {
-    Ok(value[field].as_u64().filter(|n| *n > 0).ok_or("missing or invalid provider ID")?)
+    Ok(value[field]
+        .as_u64()
+        .filter(|n| *n > 0)
+        .ok_or("missing or invalid provider ID")?)
 }
 fn positive_attempt(value: &Value) -> Result<u32, Box<dyn Error>> {
     let attempt = u32::try_from(positive_id(value, "run_attempt")?)?;
     Ok(attempt)
 }
 fn same_run_observation(a: &Value, b: &Value) -> bool {
-    ["id", "run_attempt", "head_sha", "status", "conclusion", "updated_at", "name", "event", "created_at"]
-        .iter().all(|key| a.get(*key).is_some() && a.get(*key) == b.get(*key))
+    [
+        "id",
+        "run_attempt",
+        "head_sha",
+        "status",
+        "conclusion",
+        "updated_at",
+        "name",
+        "event",
+        "created_at",
+    ]
+    .iter()
+    .all(|key| a.get(*key).is_some() && a.get(*key) == b.get(*key))
 }
-fn parse_job(job: &Value, run_id: u64, attempt: u32, head: &str) -> Result<JobSnapshot, Box<dyn Error>> {
-    if positive_id(job, "run_id")? != run_id || positive_attempt(job)? != attempt
-        || job["head_sha"].as_str() != Some(head) {
+fn parse_job(
+    job: &Value,
+    run_id: u64,
+    attempt: u32,
+    head: &str,
+) -> Result<JobSnapshot, Box<dyn Error>> {
+    if positive_id(job, "run_id")? != run_id
+        || positive_attempt(job)? != attempt
+        || job["head_sha"].as_str() != Some(head)
+    {
         return Err("job belongs to another run, attempt or head".into());
     }
     let raw = match job.get("steps") {
@@ -473,37 +572,61 @@ fn parse_job(job: &Value, run_id: u64, attempt: u32, head: &str) -> Result<JobSn
     let mut executed_steps = 0u32;
     for step in raw {
         let number = u32::try_from(positive_id(step, "number")?)?;
-        if !numbers.insert(number) { return Err("duplicate step number".into()); }
-        let name = step["name"].as_str().filter(|s| !s.trim().is_empty()).ok_or("step missing name")?;
+        if !numbers.insert(number) {
+            return Err("duplicate step number".into());
+        }
+        let name = step["name"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("step missing name")?;
         let status = step["status"].as_str().ok_or("step missing status")?;
         let conclusion = step["conclusion"].as_str();
         if status == "completed" && conclusion == Some("success") {
             executed_steps = executed_steps.checked_add(1).ok_or("step count overflow")?;
         }
-        steps.push(StepSnapshot { number, name: name.to_owned(), status: status.to_owned(), conclusion: conclusion.map(str::to_owned) });
+        steps.push(StepSnapshot {
+            number,
+            name: name.to_owned(),
+            status: status.to_owned(),
+            conclusion: conclusion.map(str::to_owned),
+        });
     }
     // A provider-successful job cannot contain a failed, unfinished or unknown step.
     // Setup-only success is still not material qualification; that is a separate gate.
-    let has_execution = steps.iter().any(|step| step.status == "completed"
-        && matches!(step.conclusion.as_deref(), Some("success" | "failure" | "timed_out")));
+    let has_execution = steps.iter().any(|step| {
+        step.status == "completed"
+            && matches!(
+                step.conclusion.as_deref(),
+                Some("success" | "failure" | "timed_out")
+            )
+    });
     if has_execution && job["runner_id"].as_u64().filter(|id| *id > 0).is_none() {
         return Err("executed step inventory missing allocated runner".into());
     }
     if job["status"].as_str() == Some("completed")
         && job["conclusion"].as_str() == Some("success")
-        && !steps.is_empty() {
-        if steps.iter().any(|step| step.status != "completed"
-            || !matches!(step.conclusion.as_deref(), Some("success" | "skipped"))) {
-            return Err("successful job has inconsistent step conclusions".into());
-        }
+        && !steps.is_empty()
+        && steps.iter().any(|step| {
+            step.status != "completed"
+                || !matches!(step.conclusion.as_deref(), Some("success" | "skipped"))
+        })
+    {
+        return Err("successful job has inconsistent step conclusions".into());
     }
     Ok(JobSnapshot {
-        id: positive_id(job, "id")?, run_id, run_attempt: attempt,
-        runner_id: job["runner_id"].as_u64().unwrap_or(0), head_sha: head.to_owned(),
+        id: positive_id(job, "id")?,
+        run_id,
+        run_attempt: attempt,
+        runner_id: job["runner_id"].as_u64().unwrap_or(0),
+        head_sha: head.to_owned(),
         name: job["name"].as_str().ok_or("job missing name")?.to_owned(),
-        status: job["status"].as_str().ok_or("job missing status")?.to_owned(),
+        status: job["status"]
+            .as_str()
+            .ok_or("job missing status")?
+            .to_owned(),
         conclusion: job["conclusion"].as_str().map(str::to_owned),
-        executed_steps, steps,
+        executed_steps,
+        steps,
     })
 }
 
@@ -600,19 +723,42 @@ fn assess(
     }
     // Distinguish an empty execution inventory from a real failed test.
     // Failed steps are evidence of execution even when no step succeeded.
-    let no_steps = current.iter().any(|run| run.jobs.is_empty()
-        || run.jobs.iter().any(|job| job.status == "completed" && job.steps.is_empty()));
-    let step_failed = current.iter().any(|run| run.jobs.iter().any(|job|
-        job.steps.iter().any(|step| step.status == "completed"
-            && matches!(step.conclusion.as_deref(), Some("failure" | "timed_out")))));
+    let no_steps = current.iter().any(|run| {
+        run.jobs.is_empty()
+            || run
+                .jobs
+                .iter()
+                .any(|job| job.status == "completed" && job.steps.is_empty())
+    });
+    let step_failed = current.iter().any(|run| {
+        run.jobs.iter().any(|job| {
+            job.steps.iter().any(|step| {
+                step.status == "completed"
+                    && matches!(step.conclusion.as_deref(), Some("failure" | "timed_out"))
+            })
+        })
+    });
     if no_steps {
-        return if step_failed { "MIXED_ADMISSION_AND_TEST_FAILURE" } else { "NOT_EXECUTED" }.into();
+        return if step_failed {
+            "MIXED_ADMISSION_AND_TEST_FAILURE"
+        } else {
+            "NOT_EXECUTED"
+        }
+        .into();
     }
-    if current.iter().any(|run| run.conclusion.as_deref() != Some("success")) {
+    if current
+        .iter()
+        .any(|run| run.conclusion.as_deref() != Some("success"))
+    {
         return "CHECKS_FAILED_OR_NEUTRAL".into();
     }
-    if current.iter().any(|run| run.executed_steps == 0
-        || run.jobs.iter().any(|job| job.executed_steps == 0 && job.status == "completed")) {
+    if current.iter().any(|run| {
+        run.executed_steps == 0
+            || run
+                .jobs
+                .iter()
+                .any(|job| job.executed_steps == 0 && job.status == "completed")
+    }) {
         return "NOT_EXECUTED".into();
     }
     if current
@@ -712,8 +858,18 @@ mod tests {
                 conclusion: Some("success".into()),
                 executed_steps: 2,
                 steps: vec![
-                    StepSnapshot { number: 1, name: "build".into(), status: "completed".into(), conclusion: Some("success".into()) },
-                    StepSnapshot { number: 2, name: "test".into(), status: "completed".into(), conclusion: Some("success".into()) },
+                    StepSnapshot {
+                        number: 1,
+                        name: "build".into(),
+                        status: "completed".into(),
+                        conclusion: Some("success".into()),
+                    },
+                    StepSnapshot {
+                        number: 2,
+                        name: "test".into(),
+                        status: "completed".into(),
+                        conclusion: Some("success".into()),
+                    },
                 ],
             }],
             executed_steps: 2,
@@ -738,7 +894,12 @@ mod tests {
         contradictory["steps"][2]["conclusion"] = serde_json::json!("failure");
         assert!(parse_job(&contradictory, 4, 2, "abc").is_err());
         contradictory["conclusion"] = serde_json::json!("failure");
-        assert_eq!(parse_job(&contradictory, 4, 2, "abc").unwrap().executed_steps, 1);
+        assert_eq!(
+            parse_job(&contradictory, 4, 2, "abc")
+                .unwrap()
+                .executed_steps,
+            1
+        );
         let mut absent_runner = job.clone();
         absent_runner["runner_id"] = serde_json::json!(0);
         assert!(parse_job(&absent_runner, 4, 2, "abc").is_err());
@@ -764,18 +925,27 @@ mod tests {
     fn exact_head_review_controls() {
         let head = "a".repeat(40);
         let old = "b".repeat(40);
-        let review = |id: u64, user: &str, state: &str, sha: &str| serde_json::json!({
-            "id": id, "user": {"login": user, "id": match user.to_ascii_lowercase().as_str() {"author" => 1, "reviewer" => 2, _ => 3}}, "state": state, "commit_id": sha,
-            "submitted_at": format!("2026-12-07T00:00:{id:02}Z")
-        });
+        let review = |id: u64, user: &str, state: &str, sha: &str| {
+            serde_json::json!({
+                "id": id, "user": {"login": user, "id": match user.to_ascii_lowercase().as_str() {"author" => 1, "reviewer" => 2, _ => 3}}, "state": state, "commit_id": sha,
+                "submitted_at": format!("2026-12-07T00:00:{id:02}Z")
+            })
+        };
         let good = review(1, "Reviewer", "APPROVED", &head);
         let stale = review(2, "Other", "APPROVED", &old);
         let own = review(3, "AUTHOR", "APPROVED", &head);
         let comment = review(4, "reviewer", "COMMENTED", &head);
-        assert_eq!(exact_head_approvals(&[good.clone(), stale, own, comment], "author", 1, &head).unwrap(), vec!["reviewer".to_owned()]);
+        assert_eq!(
+            exact_head_approvals(&[good.clone(), stale, own, comment], "author", 1, &head).unwrap(),
+            vec!["reviewer".to_owned()]
+        );
         for state in ["CHANGES_REQUESTED", "DISMISSED"] {
             let revoke = review(5, "reviewer", state, &head);
-            assert!(exact_head_approvals(&[revoke, good.clone()], "author", 1, &head).unwrap().is_empty());
+            assert!(
+                exact_head_approvals(&[revoke, good.clone()], "author", 1, &head)
+                    .unwrap()
+                    .is_empty()
+            );
         }
         assert!(exact_head_approvals(&[good.clone(), good.clone()], "author", 1, &head).is_err());
         let mut alias = review(6, "Reviewer", "APPROVED", &head);
@@ -784,8 +954,18 @@ mod tests {
         let mut malformed = review(7, "Reviewer", "DISMISSED", &head);
         malformed["submitted_at"] = serde_json::json!("9999-garbage");
         assert!(exact_head_approvals(&[good, malformed], "author", 1, &head).is_err());
-        for t in ["2024-02-29T23:59:59Z", "2000-02-29T00:00:00Z"] { assert!(canonical_review_time(t)); }
-        for t in ["1900-02-29T00:00:00Z", "2026-02-29T00:00:00Z", "2026-01-01T24:00:00Z", "2026-01-01T00:00:60Z", "2026-01-01T00:00:00+00:00"] { assert!(!canonical_review_time(t)); }
+        for t in ["2024-02-29T23:59:59Z", "2000-02-29T00:00:00Z"] {
+            assert!(canonical_review_time(t));
+        }
+        for t in [
+            "1900-02-29T00:00:00Z",
+            "2026-02-29T00:00:00Z",
+            "2026-01-01T24:00:00Z",
+            "2026-01-01T00:00:60Z",
+            "2026-01-01T00:00:00+00:00",
+        ] {
+            assert!(!canonical_review_time(t));
+        }
     }
     #[test]
     fn same_second_decisive_reviews_fail_closed_in_both_orders() {
@@ -808,7 +988,8 @@ mod tests {
                 let bad = review(b, state, sha, time);
                 for order in [[good.clone(), bad.clone()], [bad.clone(), good.clone()]] {
                     assert!(exact_head_approvals(&order, "author", 1, &head)
-                        .unwrap().is_empty());
+                        .unwrap()
+                        .is_empty());
                 }
                 let later = review(3, "APPROVED", &head, "2026-12-08T00:00:02Z");
                 assert_eq!(
@@ -829,10 +1010,13 @@ mod tests {
         let renamed = serde_json::json!({"filename":"new/file.rs","status":"renamed","previous_filename":"old/file.rs"});
         let copied = serde_json::json!({"filename":"copy.rs","status":"copied","previous_filename":"old/file.rs"});
         let modified = serde_json::json!({"filename":"é.rs","status":"modified"});
-        assert_eq!(complete_changed_paths(&[renamed.clone(),copied.clone(),modified.clone()],3).unwrap(),
-            vec!["copy.rs","new/file.rs","old/file.rs","é.rs"]);
-        assert!(complete_changed_paths(&[renamed.clone()],2).is_err());
-        assert!(complete_changed_paths(&[renamed.clone(),renamed.clone()],2).is_err());
+        assert_eq!(
+            complete_changed_paths(&[renamed.clone(), copied.clone(), modified.clone()], 3)
+                .unwrap(),
+            vec!["copy.rs", "new/file.rs", "old/file.rs", "é.rs"]
+        );
+        assert!(complete_changed_paths(std::slice::from_ref(&renamed), 2).is_err());
+        assert!(complete_changed_paths(&[renamed.clone(), renamed.clone()], 2).is_err());
         for invalid in [
             serde_json::json!({"status":"added"}),
             serde_json::json!({"filename":"a//b","status":"modified"}),
@@ -841,9 +1025,25 @@ mod tests {
             serde_json::json!({"filename":"a","status":"renamed"}),
             serde_json::json!({"filename":"a","status":"copied","previous_filename":"a"}),
             serde_json::json!({"filename":"a","status":"modified","previous_filename":"b"}),
-        ] { assert!(complete_changed_paths(&[invalid],1).is_err()); }
-        assert_eq!(complete_changed_paths(&[],0).unwrap(),Vec::<String>::new());
-        assert_eq!(complete_changed_paths(&[modified,serde_json::json!({"filename":"e\u{301}.rs","status":"added"})],2).unwrap().len(),2);
+        ] {
+            assert!(complete_changed_paths(&[invalid], 1).is_err());
+        }
+        assert_eq!(
+            complete_changed_paths(&[], 0).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            complete_changed_paths(
+                &[
+                    modified,
+                    serde_json::json!({"filename":"e\u{301}.rs","status":"added"})
+                ],
+                2
+            )
+            .unwrap()
+            .len(),
+            2
+        );
     }
 
     #[test]
@@ -917,8 +1117,10 @@ mod tests {
         empty.jobs[0].executed_steps = 0;
         empty.jobs[0].conclusion = Some("failure".into());
         empty.executed_steps = 0;
-        assert_eq!(assess("open", false, false, &sha, Some(true), &[empty]),
-            "NOT_EXECUTED");
+        assert_eq!(
+            assess("open", false, false, &sha, Some(true), &[empty]),
+            "NOT_EXECUTED"
+        );
         let mut empty = run(&sha, "completed", Some("failure"));
         empty.jobs[0].steps.clear();
         empty.jobs[0].executed_steps = 0;
@@ -928,8 +1130,10 @@ mod tests {
         failed.jobs[0].conclusion = Some("failure".into());
         failed.jobs[0].executed_steps = 1;
         failed.executed_steps = 1;
-        assert_eq!(assess("open", false, false, &sha, Some(true), &[empty, failed]),
-            "MIXED_ADMISSION_AND_TEST_FAILURE");
+        assert_eq!(
+            assess("open", false, false, &sha, Some(true), &[empty, failed]),
+            "MIXED_ADMISSION_AND_TEST_FAILURE"
+        );
     }
     #[test]
     fn dependency_extraction_requires_explicit_language() {

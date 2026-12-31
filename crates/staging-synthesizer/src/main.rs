@@ -578,11 +578,14 @@ mod tests {
     fn job_runner_and_head_required_for_staging() {
         for wrong_head in [false, true] {
             let mut c = candidate(1, &"b".repeat(40), vec!["src/a.rs"]);
-            if wrong_head { c.workflow_runs[0].jobs[0].head_sha = "c".repeat(40); }
-            else { c.workflow_runs[0].jobs[0].runner_id = 0; }
+            if wrong_head {
+                c.workflow_runs[0].jobs[0].head_sha = "c".repeat(40);
+            } else {
+                c.workflow_runs[0].jobs[0].runner_id = 0;
+            }
             let m = plan(snapshot(vec![c]), policy()).unwrap();
             assert!(m.body.batches.is_empty());
-            assert_eq!(m.body.blocked.len(),1);
+            assert_eq!(m.body.blocked.len(), 1);
         }
     }
     #[test]
@@ -599,14 +602,24 @@ mod tests {
     }
     #[test]
     fn directory_file_overlap_splits_manifest_batches() {
-        for (a,b) in [("src","src/lib.rs"),("src/lib.rs","src")] {
-            let m = plan(snapshot(vec![candidate(1,&"b".repeat(40),vec![a]),
-                candidate(2,&"c".repeat(40),vec![b])]),policy()).unwrap();
-            assert_eq!(m.body.batches.len(),2);
+        for (a, b) in [("src", "src/lib.rs"), ("src/lib.rs", "src")] {
+            let m = plan(
+                snapshot(vec![
+                    candidate(1, &"b".repeat(40), vec![a]),
+                    candidate(2, &"c".repeat(40), vec![b]),
+                ]),
+                policy(),
+            )
+            .unwrap();
+            assert_eq!(m.body.batches.len(), 2);
         }
-        let m = plan(snapshot(vec![candidate(1,&"b".repeat(40),vec!["a/../b"])]),policy()).unwrap();
+        let m = plan(
+            snapshot(vec![candidate(1, &"b".repeat(40), vec!["a/../b"])]),
+            policy(),
+        )
+        .unwrap();
         assert!(m.body.batches.is_empty());
-        assert_eq!(m.body.blocked.len(),1);
+        assert_eq!(m.body.blocked.len(), 1);
     }
     #[test]
     fn differing_bases_split() {
