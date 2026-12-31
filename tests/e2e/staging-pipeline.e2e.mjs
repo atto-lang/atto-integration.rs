@@ -33,14 +33,16 @@ function world(t) {
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const remote = join(folder, 'remote.git');
   const checkout = join(folder, 'checkout');
-  const ssh = join(folder, 'ssh');
+  // The programs drop inherited GIT_ variables, so the stand-in is found through PATH and the identity through HOME.
+  const ssh = join(folder, 'bin', 'ssh');
+  mkdirSync(join(folder, 'bin'));
   writeFileSync(ssh, '#!/bin/sh\n# The last argument is the command GitHub would run: git-upload-pack \'acme/widgets.git\'\nfor command; do :; done\n'
     + 'case "$command" in git-upload-pack*) exec git-upload-pack "' + remote + '";; *) echo "refused: $command" >&2; exit 1;; esac\n');
   chmodSync(ssh, 0o755);
   mkdirSync(join(folder, 'tmp'));
+  writeFileSync(join(folder, '.gitconfig'), '[user]\n  name = E2E\n  email = e2e@example.invalid\n');
   const env = {
-    PATH: process.env.PATH, HOME: folder, TMPDIR: join(folder, 'tmp'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_SSH_COMMAND: ssh, GIT_AUTHOR_NAME: 'E2E', GIT_AUTHOR_EMAIL: 'e2e@example.invalid', GIT_COMMITTER_NAME: 'E2E', GIT_COMMITTER_EMAIL: 'e2e@example.invalid'
+    PATH: join(folder, 'bin') + ':' + process.env.PATH, HOME: folder, TMPDIR: join(folder, 'tmp'), GIT_CONFIG_NOSYSTEM: '1'
   };
   const run = (program, args) => spawnSync(program, args, { encoding: 'utf8', env, cwd: folder });
   const git = (repo, ...args) => {
@@ -71,8 +73,9 @@ function world(t) {
       state: 'open', merged: false, draft: false, mergeable: true, base_ref: 'main', base_sha: base,
       head_ref: 'change-' + number, head_sha: head, changed_paths: Object.keys(files), explicit_dependencies: [],
       approved_reviewers: ['reviewer'], workflow_runs: [{
-        id: number, name: 'test', status: 'completed', conclusion: 'success', head_sha: head, created_at: '2026-01-01T00:00:00Z',
-        executed_steps: 2, jobs: [{ status: 'completed', conclusion: 'success', executed_steps: 2 }]
+        id: number, run_attempt: 1, latest_observed_attempt: 1, name: 'test', status: 'completed', conclusion: 'success',
+        head_sha: head, created_at: '2026-01-01T00:00:00Z', executed_steps: 2,
+        jobs: [{ id: number + 100, run_id: number, run_attempt: 1, runner_id: 7, head_sha: head, status: 'completed', conclusion: 'success', executed_steps: 2 }]
       }],
       ...more
     };
@@ -112,12 +115,20 @@ function world(t) {
 
 /** Evidence that the required checks really ran on this commit. */
 const passing = (receipt, sha = receipt.candidate_commit_sha) => ({
-  schema_version: 1, candidate_commit_sha: receipt.candidate_commit_sha, candidate_tree_sha: receipt.candidate_tree_sha,
+  schema_version: 4, candidate_commit_sha: receipt.candidate_commit_sha, candidate_tree_sha: receipt.candidate_tree_sha,
   manifest_sha256: receipt.manifest_sha256, formal_checks: [],
   workflow_runs: [{
-    id: 1, name: 'test', created_at: '2026-01-02T00:00:00Z', url: 'https://example.invalid/run/1', head_sha: sha,
+    id: 1, run_attempt: 1, latest_observed_attempt: 1, name: 'test', created_at: '2026-01-02T00:00:00Z',
+    url: 'https://example.invalid/run/1', head_sha: sha,
     status: 'completed', conclusion: 'success', executed_steps: 1,
-    jobs: [{ id: 2, name: 'unit', status: 'completed', conclusion: 'success', executed_steps: 1, steps: [{ number: 1, name: 'cargo test', status: 'completed', conclusion: 'success' }] }]
+    jobs: [{
+      id: 2, run_id: 1, run_attempt: 1, runner_id: 7, head_sha: sha, name: 'unit', status: 'completed', conclusion: 'success', executed_steps: 1,
+      steps: [{ number: 1, name: 'cargo test', status: 'completed', conclusion: 'success', checkout: {
+        run_id: 1, run_attempt: 1, job_id: 2, runner_id: 7, step_number: 1, before_commit: sha, after_commit: sha,
+        before_tree: receipt.candidate_tree_sha, after_tree: receipt.candidate_tree_sha, before_clean: true, after_clean: true,
+        manifest_sha256: receipt.manifest_sha256, evidence_sha256: 'f'.repeat(64)
+      } }]
+    }]
   }],
   negative_controls: [{
     id: 3, name: 'broken build is caught', created_at: '2026-01-02T00:00:00Z', candidate_commit_sha: sha, status: 'PASSED',
@@ -163,7 +174,7 @@ test('a dependent pull request lands in a later batch that includes the earlier 
 test('a pull request that is not ready blocks itself and whatever depends on it', t => {
   const w = world(t);
   const failed = w.pull(3, { 'c.txt': 'C\n' });
-  failed.workflow_runs.push({ ...failed.workflow_runs[0], id: 99, conclusion: 'failure', created_at: '2026-01-01T01:00:00Z' });
+  failed.workflow_runs.push({ ...failed.workflow_runs[0], id: 99, conclusion: 'failure', created_at: '2026-01-01T01:00:00Z', jobs: [] });
   const manifest = w.plan([
     w.pull(1, { 'a.txt': 'A\n' }, { draft: true }),
     w.pull(2, { 'b.txt': 'B\n' }, { explicit_dependencies: [{ repository: REPOSITORY, pull_request: 1 }] }),
@@ -196,11 +207,19 @@ test('an edited manifest is refused', t => {
 
 test('a merge conflict names the file and leaves no trace', t => {
   const w = world(t);
-  // Both change a.txt, but each says it changed a different file, so planning cannot see the conflict.
-  w.plan([w.pull(1, { 'a.txt': 'one\n' }, { changed_paths: ['x'] }), w.pull(2, { 'a.txt': 'two\n' }, { changed_paths: ['y'] })]);
+  // Both change a.txt, so planning puts them in separate batches. The second batch builds on the first.
+  const manifest = w.plan([w.pull(1, { 'a.txt': 'one\n' }), w.pull(2, { 'a.txt': 'two\n' })]);
+  assert.deepEqual(manifest.body.batches.map(batch => batch.candidates.map(c => c.pull_request)), [[1], [2]]);
   const before = w.state();
-  refused(w.materialize(undefined, 0), /merge failed for acme\/widgets#2[\s\S]*a\.txt/);
+  refused(w.materialize(undefined, 1), /merge failed for acme\/widgets#2[\s\S]*a\.txt/);
   assert.deepEqual(w.state(), before);
+  assert.equal(w.candidates(), '');
+});
+
+test('a pull request that changed other files than it says is refused', t => {
+  const w = world(t);
+  w.plan([w.pull(1, { 'a.txt': 'A\n' }, { changed_paths: ['b.txt'] })]);
+  refused(w.materialize(undefined, 0), /path inventory differs/);
   assert.equal(w.candidates(), '');
 });
 
@@ -236,8 +255,10 @@ test('checks count only when they ran, passed, and ran on the candidate itself',
   const change = edit => { const evidence = passing(receipt); edit(evidence); return evidence; };
   for (const [name, evidence, reason] of [
     ['on the pull request instead', passing(receipt, pull.head_sha), /MISSING_OR_STALE:test/],
-    ['a later run failed', change(e => e.workflow_runs.push({ ...e.workflow_runs[0], id: 8, conclusion: 'failure', created_at: '2026-01-03T00:00:00Z', jobs: e.workflow_runs[0].jobs.map(job => ({ ...job, id: 9 })) })), /NOT_EXECUTED_AND_GREEN:test/],
+    ['a later run failed', change(e => e.workflow_runs.push({ ...e.workflow_runs[0], id: 8, conclusion: 'failure', created_at: '2026-01-03T00:00:00Z', jobs: e.workflow_runs[0].jobs.map(job => ({ ...job, id: 9, run_id: 8, steps: job.steps.map(step => ({ ...step, checkout: { ...step.checkout, run_id: 8, job_id: 9 } })) })) })), /NOT_EXECUTED_AND_GREEN:test/],
     ['the test step was skipped', change(e => { e.workflow_runs[0].jobs[0].steps[0].conclusion = 'skipped'; }), /MATERIAL_STEPS_NOT_VERIFIED:test/],
+    ['the run was started again since', change(e => { e.workflow_runs[0].latest_observed_attempt = 2; }), /WORKFLOW_ATTEMPT_NOT_CURRENT/],
+    ['the files changed during the step', change(e => { e.workflow_runs[0].jobs[0].steps[0].checkout.after_clean = false; }), /MATERIAL_STEPS_NOT_VERIFIED:test/],
     ['a job is missing', change(e => { e.workflow_runs[0].jobs = []; }), /JOB_ROSTER_MISMATCH:test/],
     ['the negative control ran no tests', change(e => { e.negative_controls[0].executed_tests = 0; }), /NEGATIVE_CONTROL_NOT_PASSED/],
     ['no evidence at all', change(e => { e.workflow_runs = []; e.negative_controls = []; }), /MISSING_OR_STALE:test/]
