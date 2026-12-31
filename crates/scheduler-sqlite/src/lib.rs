@@ -327,7 +327,9 @@ impl Scheduler {
     }
 
     fn tracked_drain_snapshot(&mut self, begin: bool) -> Result<TrackedDrainStatus> {
-        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if begin {
             tx.execute_batch(include_str!("sql/drain.sql"))?;
         }
@@ -1166,10 +1168,24 @@ mod tests {
     }
     #[test]
     fn begin_tracked_drain_is_atomic_and_idempotent() {
-        let mut s = Scheduler::create(":memory:", &[
-            Candidate { id: 1, repository: 1, manifest: [1;32], parents: vec![] },
-            Candidate { id: 2, repository: 2, manifest: [2;32], parents: vec![] },
-        ]).unwrap();
+        let mut s = Scheduler::create(
+            ":memory:",
+            &[
+                Candidate {
+                    id: 1,
+                    repository: 1,
+                    manifest: [1; 32],
+                    parents: vec![],
+                },
+                Candidate {
+                    id: 2,
+                    repository: 2,
+                    manifest: [2; 32],
+                    parents: vec![],
+                },
+            ],
+        )
+        .unwrap();
         let a = s.acquire(1, "worker-a", 2).unwrap().unwrap();
         assert!(s.begin_tracked_drain().is_err());
         assert!(!s.is_draining().unwrap());
@@ -1180,13 +1196,27 @@ mod tests {
         assert!(s.register_worker(&a).unwrap());
         assert!(s.authorize_worker_launch(&a).unwrap());
         let first = s.begin_tracked_drain().unwrap();
-        assert_eq!(first, TrackedDrainStatus { running_leases: 1, pending_workers: 1, pending_cancellations: 0 });
+        assert_eq!(
+            first,
+            TrackedDrainStatus {
+                running_leases: 1,
+                pending_workers: 1,
+                pending_cancellations: 0
+            }
+        );
         assert_eq!(first, s.begin_tracked_drain().unwrap());
         assert_eq!(first, s.poll_tracked_drain().unwrap());
         assert!(s.acquire(2, "worker-b", 2).unwrap().is_none());
         assert!(s.tick(2).unwrap());
         let expired = s.poll_tracked_drain().unwrap();
-        assert_eq!(expired, TrackedDrainStatus { running_leases: 0, pending_workers: 1, pending_cancellations: 1 });
+        assert_eq!(
+            expired,
+            TrackedDrainStatus {
+                running_leases: 0,
+                pending_workers: 1,
+                pending_cancellations: 1
+            }
+        );
         assert!(!expired.locally_quiescent());
         assert!(s.confirm_worker_cleanup(&a).unwrap());
         assert!(s.acknowledge_cancellation(&a).unwrap());
@@ -1224,7 +1254,14 @@ mod tests {
         assert!(s.authorize_worker_launch(&b).unwrap());
         assert!(!s.abandon_unpermitted_worker(&a).unwrap());
         s.begin_drain().unwrap();
-        assert_eq!(s.begin_tracked_drain().unwrap(), TrackedDrainStatus { running_leases: 2, pending_workers: 2, pending_cancellations: 0 });
+        assert_eq!(
+            s.begin_tracked_drain().unwrap(),
+            TrackedDrainStatus {
+                running_leases: 2,
+                pending_workers: 2,
+                pending_cancellations: 0
+            }
+        );
         assert!(s.request_cancellation(&a).unwrap());
         let mut wrong = a.clone();
         wrong.nonce = vec![7; 32];
