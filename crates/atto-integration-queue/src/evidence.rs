@@ -1,6 +1,11 @@
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, fs::{self, OpenOptions}, io::{BufRead, BufReader, Write}, path::Path};
+use std::{
+    collections::HashSet,
+    fs::{self, OpenOptions},
+    io::{BufRead, BufReader, Write},
+    path::Path,
+};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -32,15 +37,21 @@ impl CheckReceipt {
             !part.is_empty()
                 && part != "."
                 && part != ".."
-                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
         };
-        if repo_parts.len() != 2 || !safe_repo_part(repo_parts[0]) || !safe_repo_part(repo_parts[1]) {
+        if repo_parts.len() != 2 || !safe_repo_part(repo_parts[0]) || !safe_repo_part(repo_parts[1])
+        {
             return Err("repository must be a safe owner/name identifier".into());
         }
-        if self.check_name.trim().is_empty() || self.run_id.trim().is_empty()
+        if self.check_name.trim().is_empty()
+            || self.run_id.trim().is_empty()
             || self.run_id.chars().any(char::is_whitespace)
         {
-            return Err("check_name and run_id must be non-empty; run_id cannot contain whitespace".into());
+            return Err(
+                "check_name and run_id must be non-empty; run_id cannot contain whitespace".into(),
+            );
         }
         if !is_sha(&self.candidate_sha) {
             return Err("candidate_sha must be a 40-character hexadecimal SHA".into());
@@ -97,15 +108,25 @@ impl PromotionGate {
             if !seen.insert(expected) {
                 return Err(format!("duplicate expected check: {expected}"));
             }
-            let matching: Vec<&CheckReceipt> = self.receipts.iter()
-                .filter(|receipt| receipt.repository == self.repository && receipt.check_name == *expected)
+            let matching: Vec<&CheckReceipt> = self
+                .receipts
+                .iter()
+                .filter(|receipt| {
+                    receipt.repository == self.repository && receipt.check_name == *expected
+                })
                 .collect();
 
-            let exact = matching.iter().rev().find(|r| r.candidate_sha == self.candidate_sha);
+            let exact = matching
+                .iter()
+                .rev()
+                .find(|r| r.candidate_sha == self.candidate_sha);
             match exact {
                 None => {
-                    if matching.is_empty() { missing.push(expected.clone()); }
-                    else { rejected.push(format!("{expected}: evidence is stale for another SHA")); }
+                    if matching.is_empty() {
+                        missing.push(expected.clone());
+                    } else {
+                        rejected.push(format!("{expected}: evidence is stale for another SHA"));
+                    }
                 }
                 Some(receipt) => {
                     receipt.validate()?;
@@ -141,7 +162,10 @@ impl EvidenceLedger {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("create ledger directory: {e}"))?;
         }
-        let mut file = OpenOptions::new().create(true).append(true).open(path)
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
             .map_err(|e| format!("open evidence ledger: {e}"))?;
         let line = serde_json::to_string(receipt).map_err(|e| format!("serialize receipt: {e}"))?;
         writeln!(file, "{line}").map_err(|e| format!("append receipt: {e}"))?;
@@ -153,10 +177,14 @@ impl EvidenceLedger {
         let mut receipts = Vec::new();
         for (index, line) in BufReader::new(file).lines().enumerate() {
             let line = line.map_err(|e| format!("read ledger line {}: {e}", index + 1))?;
-            if line.trim().is_empty() { continue; }
+            if line.trim().is_empty() {
+                continue;
+            }
             let receipt: CheckReceipt = serde_json::from_str(&line)
                 .map_err(|e| format!("parse ledger line {}: {e}", index + 1))?;
-            receipt.validate().map_err(|e| format!("invalid ledger line {}: {e}", index + 1))?;
+            receipt
+                .validate()
+                .map_err(|e| format!("invalid ledger line {}: {e}", index + 1))?;
             receipts.push(receipt);
         }
         Ok(receipts)
@@ -205,12 +233,16 @@ mod tests {
 
     #[test]
     fn zero_step_pass_is_rejected() {
-        assert!(receipt(EvidenceOutcome::Pass, &"a".repeat(40), 0).validate().is_err());
+        assert!(receipt(EvidenceOutcome::Pass, &"a".repeat(40), 0)
+            .validate()
+            .is_err());
     }
 
     #[test]
     fn zero_step_not_executed_is_valid() {
-        assert!(receipt(EvidenceOutcome::NotExecuted, &"a".repeat(40), 0).validate().is_ok());
+        assert!(receipt(EvidenceOutcome::NotExecuted, &"a".repeat(40), 0)
+            .validate()
+            .is_ok());
     }
 
     #[test]
