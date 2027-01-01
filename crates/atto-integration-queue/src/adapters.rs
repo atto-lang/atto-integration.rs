@@ -1,7 +1,10 @@
 //! Narrow ports for remote orchestration. Implementations are responsible for
 //! authentication, pagination, rate limits, and GitHub API error handling.
 
-use crate::{evidence::{CheckReceipt, PromotionGate}, manifest::Candidate};
+use crate::{
+    evidence::{CheckReceipt, PromotionGate},
+    manifest::Candidate,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,13 +38,25 @@ pub struct PromotionReceipt {
 
 pub trait PullRequestSource {
     type Error: std::fmt::Display;
-    fn eligible_pull_requests(&self, repositories: &[String]) -> Result<Vec<PullRequestSnapshot>, Self::Error>;
-    fn refresh_pull_request(&self, repository: &str, number: u64) -> Result<PullRequestSnapshot, Self::Error>;
+    fn eligible_pull_requests(
+        &self,
+        repositories: &[String],
+    ) -> Result<Vec<PullRequestSnapshot>, Self::Error>;
+    fn refresh_pull_request(
+        &self,
+        repository: &str,
+        number: u64,
+    ) -> Result<PullRequestSnapshot, Self::Error>;
 }
 
 pub trait CandidateBuilder {
     type Error: std::fmt::Display;
-    fn build(&self, repository: &str, base_sha: &str, candidates: &[Candidate]) -> Result<CandidateSnapshot, Self::Error>;
+    fn build(
+        &self,
+        repository: &str,
+        base_sha: &str,
+        candidates: &[Candidate],
+    ) -> Result<CandidateSnapshot, Self::Error>;
     fn discard(&self, candidate: &CandidateSnapshot) -> Result<(), Self::Error>;
 }
 
@@ -59,7 +74,11 @@ pub trait EvidenceStore {
 pub trait TrunkPromoter {
     type Error: std::fmt::Display;
     /// Must implement compare-and-swap semantics against expected_previous_sha.
-    fn promote(&self, candidate: &CandidateSnapshot, expected_previous_sha: &str) -> Result<PromotionReceipt, Self::Error>;
+    fn promote(
+        &self,
+        candidate: &CandidateSnapshot,
+        expected_previous_sha: &str,
+    ) -> Result<PromotionReceipt, Self::Error>;
 }
 
 /// Prevent accidental adapter calls with mismatched repository/head identities.
